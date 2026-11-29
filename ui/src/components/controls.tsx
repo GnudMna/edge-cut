@@ -2,6 +2,7 @@
 
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
+import { arrowStep, clamp, commitNumber, fillPercent } from "../lib/numeric";
 import { Icon, type IconName } from "./Icon";
 
 // ======================================================================
@@ -74,8 +75,7 @@ export function NumberField({ value, min, max, onCommit, disabled, label, unit, 
   }, [value]);
 
   const commit = (raw: string) => {
-    const parsed = Number.parseInt(raw, 10);
-    const next = Number.isNaN(parsed) ? value : Math.min(max, Math.max(min, parsed));
+    const next = commitNumber(raw, value, min, max);
     setText(String(next));
     if (next !== value) onCommit(next);
   };
@@ -106,8 +106,7 @@ export function NumberField({ value, min, max, onCommit, disabled, label, unit, 
             e.currentTarget.blur();
           } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();
-            const step = (e.shiftKey ? 10 : 1) * (e.key === "ArrowUp" ? 1 : -1);
-            const next = Math.min(max, Math.max(min, value + step));
+            const next = clamp(value + (arrowStep(e.key, e.shiftKey) ?? 0), min, max);
             setText(String(next));
             if (next !== value) onCommit(next);
           }
@@ -141,7 +140,7 @@ export function Slider({ label, value, min, max, unit, hint, disabled, onChange,
   const [draft, setDraft] = useState<number | null>(null);
   const dragging = useRef(false);
   const shown = draft ?? value;
-  const percent = max > min ? ((shown - min) / (max - min)) * 100 : 0;
+  const percent = fillPercent(shown, min, max);
 
   const finish = () => {
     if (!dragging.current) return;

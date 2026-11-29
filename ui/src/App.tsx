@@ -8,7 +8,7 @@ import { Inspector } from "./components/Inspector";
 import { Preview } from "./components/Preview";
 import { StatusBar } from "./components/StatusBar";
 import { TitleBar } from "./components/TitleBar";
-import { isTextInput, shortcutFor } from "./lib/shortcuts";
+import { isTextInput, resolveShortcut, shortcutFor } from "./lib/shortcuts";
 import type { ResizeEdge, Snapshot } from "./types";
 
 export function App() {
@@ -62,40 +62,17 @@ function useShortcuts(s: Snapshot | null) {
       if (!s || e.defaultPrevented || e.repeat) return;
       const shortcut = shortcutFor(e);
       if (!shortcut) return;
-      // ダイアログの表示中は受け付けない
-      if (s.update.open || s.closeConfirm || s.batch.errorsOpen) return;
-      const typing = isTextInput(e.target);
-      const hasSelection = (window.getSelection()?.toString() ?? "") !== "";
-
-      switch (shortcut) {
-        case "open":
-          send({ type: "openImage" });
-          break;
-        case "batchTrim":
-          if (!s.batch.running) send({ type: "batchTrim" });
-          break;
-        case "paste":
-          if (typing) return;
-          send({ type: "paste" });
-          break;
-        case "save":
-          send({ type: "save" });
-          break;
-        case "copy":
-          // 入力欄や文字列の選択中は文字列のコピーを優先する
-          if (typing || hasSelection) return;
-          send({ type: "copy" });
-          break;
-        case "clear":
-          if (typing) return;
-          send({ type: "clear" });
-          break;
-        case "cancel":
-          if (s.background.picking) send({ type: "setPickMode", enabled: false });
-          else if (s.batch.running) send({ type: "cancelBatch" });
-          else return;
-          break;
-      }
+      const outcome = resolveShortcut(
+        shortcut,
+        {
+          dialogOpen: s.update.open || s.closeConfirm || s.batch.errorsOpen,
+          picking: s.background.picking,
+          batchRunning: s.batch.running,
+        },
+        { typing: isTextInput(e.target), hasSelection: (window.getSelection()?.toString() ?? "") !== "" },
+      );
+      if (!outcome.handled) return;
+      if (outcome.command) send(outcome.command);
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);

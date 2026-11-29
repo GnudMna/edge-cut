@@ -131,7 +131,16 @@ mod win32 {
 // ======================================================================
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Barrier};
+    use std::thread;
+
     use super::*;
+
+    /// 子プロセスにロックファイルの場所を渡す環境変数
+    const CHILD_LOCK_ENV: &str = "EDGE_CUT_TEST_CHILD_LOCK";
 
     /// 保持中は 2 つ目を取得できず、解放後は取得できること
     #[test]
@@ -144,5 +153,139 @@ mod tests {
 
         drop(first);
         assert!(acquire_at(&path).expect("third").is_some());
+    }
+
+    /// ロックファイルは `%TEMP%` 直下の決まった名前であること
+    #[test]
+    fn lock_file_is_in_temp_dir() {
+        let path = lock_path();
+        assert_eq!(path.parent(), Some(std::env::temp_dir().as_path()));
+        assert_eq!(
+            path.file_name().and_then(|n| n.to_str()),
+            Some(LOCK_FILE_NAME)
+        );
+    }
+
+    /// ロックファイルを開けない場合は、呼び出し側へエラーを返すこと
+    #[test]
+    fn unopenable_lock_file_is_an_error() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        // 存在しないフォルダの中は開けない
+        assert!(acquire_at(&tmp.path().join("missing").join("x.lock")).is_err());
+        // フォルダはファイルとして開けない
+        assert!(acquire_at(tmp.path()).is_err());
+    }
+
+    /// ロックファイルの既存の内容を消さず、解放後もファイルを残すこと
+    #[test]
+    fn lock_file_is_kept_and_not_truncated() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("test.lock");
+        std::fs::write(&path, b"keep").expect("write");
+
+        let guard = acquire_at(&path).expect("acquire").expect("guard");
+        drop(guard);
+
+        assert_eq!(std::fs::read(&path).expect("read"), b"keep");
+    }
+
+    /// 同時に取得しようとしても、保持できるのは 1 つだけであること
+    #[test]
+    fn only_one_of_concurrent_acquires_wins() {
+        const THREADS: usize = 8;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = Arc::new(tmp.path().join("test.lock"));
+        let barrier = Arc::new(Barrier::new(THREADS));
+        let winners = Arc::new(AtomicUsize::new(0));
+
+        let handles: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (path, barrier, winners) = (path.clone(), barrier.clone(), winners.clone());
+                thread::spawn(move || {
+                    barrier.wait();
+                    let guard = acquire_at(&path).expect("acquire");
+                    if guard.is_some() {
+                        winners.fetch_add(1, Ordering::SeqCst);
+                    }
+                    // 全員の判定が終わるまで勝者はロックを保持し続ける
+                    barrier.wait();
+                    guard
+                })
+            })
+            .collect();
+        let held: Vec<_> = handles
+            .into_iter()
+            .map(|h| h.join().expect("join"))
+            .collect();
+
+        assert_eq!(winners.load(Ordering::SeqCst), 1);
+        assert_eq!(held.iter().flatten().count(), 1);
+    }
+
+    /// 別プロセスがロックを持つ間は取得できず、そのプロセスが終わると取得できること
+    ///
+    /// 実際の二重起動と同じく、ロックを持つ側を別プロセス (このテストバイナリ) で動かす
+    #[test]
+    fn lock_held_by_another_process_blocks_until_it_exits() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("test.lock");
+
+        // クレート名を除いたテスト名で、子プロセスに保持役のテストだけを実行させる
+        let module = module_path!().split_once("::").map_or("", |(_, rest)| rest);
+        let mut child = Command::new(std::env::current_exe().expect("exe"))
+            .args([
+                "--exact",
+                &format!("{module}::child_holds_lock"),
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(CHILD_LOCK_ENV, &path)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn child");
+
+        // 子がロックを取り終えるまで待つ
+        let stdout = child.stdout.take().expect("stdout");
+        let locked = BufReader::new(stdout)
+            .lines()
+            .map_while(Result::ok)
+            .any(|line| line.contains("LOCKED"));
+        assert!(locked, "子プロセスがロックを取得できなかった");
+
+        // 子が持っている間は取得できない
+        assert!(acquire_at(&path).expect("while held").is_none());
+
+        // 標準入力を閉じると子が終了してロックが解ける
+        drop(child.stdin.take());
+        child.wait().expect("wait");
+        assert!(acquire_at(&path).expect("after exit").is_some());
+    }
+
+    /// 二重起動の検証で、別プロセス側としてロックを保持すること
+    ///
+    /// 環境変数が無いとき (通常のテスト実行) は何もしない
+    #[test]
+    fn child_holds_lock() {
+        let Some(path) = std::env::var_os(CHILD_LOCK_ENV) else {
+            return;
+        };
+        let _guard = acquire_at(std::path::Path::new(&path))
+            .expect("acquire")
+            .expect("guard");
+        println!("LOCKED");
+        std::io::stdout().flush().expect("flush");
+        // 親が標準入力を閉じるまで保持する
+        let mut sink = String::new();
+        let _ = std::io::stdin().read_line(&mut sink);
+    }
+
+    /// 該当するウィンドウが無いときは `false` を返し、何も操作しないこと
+    #[test]
+    fn activating_missing_window_returns_false() {
+        assert!(!win32::activate_window_titled(
+            "EdgeCut-test-no-such-window-3f9c1d7a"
+        ));
     }
 }

@@ -83,7 +83,7 @@ Rust 2024 edition のデスクトップ GUI アプリ。ウィンドウは `tao`
 | `src/types.ts` / `src/bridge.ts` | Rust とやり取りする型 (`src/app/ipc` と揃える)、コマンドの送信と画面状態の購読 |
 | `src/App.tsx` | 画面全体の組み立て・テーマ・キーボードショートカット・ウィンドウ上端の大きさ変更 |
 | `src/components/` | `TitleBar` (タイトルバーとツールバー) / `Preview` と `Pane` (canvas によるプレビュー・ズーム・パン・スポイト) / `Inspector` (設定パネル) / `StatusBar` / `Dialogs` と、共通部品 (`controls` / `overlays` / `Icon`) |
-| `src/lib/` | 画面に依存しない計算 (`viewport`: ズームとパン、`format`: 表示用の文字列、`shortcuts`: ショートカットの判定)。テストは同じ場所の `*.test.ts` |
+| `src/lib/` | 画面に依存しない計算 (`viewport`: ズームとパン、`format`: 表示用の文字列、`shortcuts`: ショートカットの判定とコマンドの決定、`inspector`: 設定パネルの入力判定、`pane`: プレビューの表示範囲と操作の判定、`numeric`: 数値入力の解釈)。テストは同じ場所の `*.test.ts` |
 | `src/updater/` | 更新プログラムの画面 (`?view=updater` のときに `main.tsx` が表示する)。`UpdaterApp` が画面、`bridge` がページの購読と操作の送信、`describe` がページを見出し・本文・ボタンにする。型 (`types.ts`) は `src/app/updater/view.rs` と揃える |
 | `scripts/` | UI に同梱する npm パッケージのライセンス検証 (`check-licenses.mjs`) と表記の生成 (`third-party-notices.mjs`)。ライセンス情報の取得と判定は両者で共有する `licenses.mjs` に置く |
 
