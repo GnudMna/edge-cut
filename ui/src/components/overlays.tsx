@@ -9,7 +9,11 @@ function useDismiss(open: boolean, onClose: () => void, ref: React.RefObject<HTM
   useEffect(() => {
     if (!open) return;
     const onPointer = (e: PointerEvent) => {
-      if (ref.current && !ref.current.contains(e.target as Node)) onClose();
+      if (!ref.current || ref.current.contains(e.target as Node)) return;
+      // 閉じると入力欄が取り除かれて onBlur が呼ばれないため、先にフォーカスを外して入力中の値を確定させる
+      const active = document.activeElement;
+      if (active instanceof HTMLElement && ref.current.contains(active)) active.blur();
+      onClose();
     };
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
@@ -124,7 +128,10 @@ interface DialogProps {
 export function Dialog({ title, icon, tone = "default", children, actions, onClose, wide }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    ref.current?.querySelector<HTMLButtonElement>(".dialog-actions .btn-primary, .dialog-actions .btn")?.focus();
+    // カンマ区切りのセレクタは文書順で一致するため、主ボタンを先に分けて探す
+    // 無効なボタンはフォーカスできないため除く
+    const find = (selector: string) => ref.current?.querySelector<HTMLButtonElement>(`.dialog-actions ${selector}:not(:disabled)`);
+    (find(".btn-primary") ?? find(".btn"))?.focus();
   }, []);
   useEffect(() => {
     if (!onClose) return;

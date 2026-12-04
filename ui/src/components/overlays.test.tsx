@@ -1,0 +1,129 @@
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+import { Dialog, MenuList, Popover } from "./overlays";
+
+afterEach(cleanup);
+
+describe("Popover", () => {
+  function setup(open = true) {
+    const onClose = vi.fn();
+    render(
+      <>
+        <Popover open={open} onClose={onClose} anchor={<button type="button">基準</button>}>
+          中身
+        </Popover>
+        <p>外側</p>
+      </>,
+    );
+    return onClose;
+  }
+
+  it("外側のクリックと Esc で閉じる", () => {
+    const onClose = setup();
+    fireEvent.pointerDown(screen.getByText("外側"));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("内側のクリックでは閉じない", () => {
+    const onClose = setup();
+    fireEvent.pointerDown(screen.getByText("中身"));
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("閉じている間は何も受け付けない", () => {
+    const onClose = setup(false);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+});
+
+describe("MenuList", () => {
+  it("項目を選ぶと実行して閉じ、無効な項目は何もしない", () => {
+    const onClose = vi.fn();
+    const onSelect = vi.fn();
+    const disabledSelect = vi.fn();
+    render(
+      <MenuList
+        onClose={onClose}
+        items={[
+          { label: "実行", onSelect },
+          { label: "無効", onSelect: disabledSelect, disabled: true },
+        ]}
+      />,
+    );
+    fireEvent.click(screen.getByRole("menuitem", { name: "無効" }));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("menuitem", { name: "実行" }));
+    expect(onSelect).toHaveBeenCalledOnce();
+    expect(onClose).toHaveBeenCalledOnce();
+    expect(disabledSelect).not.toHaveBeenCalled();
+  });
+});
+
+describe("Dialog", () => {
+  function setup(onClose?: () => void) {
+    render(
+      <Dialog
+        title="確認"
+        onClose={onClose}
+        actions={
+          <>
+            <button type="button" className="btn">
+              後で
+            </button>
+            <button type="button" className="btn btn-primary">
+              実行
+            </button>
+          </>
+        }
+      >
+        本文
+      </Dialog>,
+    );
+    return screen.getByRole("dialog").parentElement as HTMLElement;
+  }
+
+  it("主ボタンにフォーカスする", () => {
+    setup();
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "実行" }));
+  });
+
+  it("主ボタンが無ければ先頭のボタンにフォーカスする", () => {
+    render(
+      <Dialog
+        title="確認"
+        actions={
+          <>
+            <button type="button" className="btn">
+              続ける
+            </button>
+            <button type="button" className="btn">
+              中止
+            </button>
+          </>
+        }
+      >
+        本文
+      </Dialog>,
+    );
+    expect(document.activeElement).toBe(screen.getByRole("button", { name: "続ける" }));
+  });
+
+  it("Esc と背景クリックで閉じ、内側のクリックでは閉じない", () => {
+    const onClose = vi.fn();
+    const backdrop = setup(onClose);
+    fireEvent.pointerDown(screen.getByText("本文"));
+    expect(onClose).not.toHaveBeenCalled();
+    fireEvent.pointerDown(backdrop);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(onClose).toHaveBeenCalledTimes(2);
+  });
+
+  it("onClose が無ければ閉じるボタンを出さない", () => {
+    setup();
+    expect(screen.queryByRole("button", { name: "閉じる" })).toBeNull();
+  });
+});

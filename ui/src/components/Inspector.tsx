@@ -1,6 +1,6 @@
 // 設定パネル (トリミング結果・トリミング・背景色・詳細設定・出力)
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { send } from "../bridge";
 import {
@@ -298,19 +298,27 @@ function BackgroundControls({ s }: { s: Snapshot }) {
   );
 }
 
-/** 背景色の直接編集。続けて値を変えている間は送らず、止まってからまとめて送る */
+/** 背景色の直接編集。続けて値を変えている間は送らず、止まるか編集欄を閉じたときにまとめて送る */
 function ColorEditor({ color }: { color: Rgba }) {
   const [draft, setDraft] = useState<Rgba>(color);
   const [hex, setHex] = useState(rgbHex(color));
   const timer = useRef<number | undefined>(undefined);
+  const pending = useRef<Rgba | null>(null);
+
+  const flush = useCallback(() => {
+    window.clearTimeout(timer.current);
+    if (pending.current) send({ type: "setBackground", rgba: pending.current });
+    pending.current = null;
+  }, []);
 
   const update = (next: Rgba) => {
     setDraft(next);
     setHex(rgbHex(next));
+    pending.current = next;
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => send({ type: "setBackground", rgba: next }), 150);
+    timer.current = window.setTimeout(flush, 150);
   };
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => flush, [flush]);
 
   return (
     <div className="color-editor">

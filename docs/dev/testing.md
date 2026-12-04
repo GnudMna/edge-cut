@@ -74,7 +74,7 @@ pnpm --dir ui audit --prod                # UI に同梱する npm パッケー�
 | `tests/malformed_image_test.rs` | 壊れた画像 (切り詰め・ランダム破損・寸法偽装・不正な ICC) を `open_image_with_icc` に通し、panic せず上限を守ることを確認する |
 | `src/update/tests/` | 更新フローの結合テスト。ローカルの HTTP サーバーを GitHub の代わりに立て、最新リリース API から SHA-256・minisign 署名の検証までを通す (`msiexec` は起動しない)。更新プログラムの進行 (`flow`) の単体テストは `src/update/flow/tests.rs` |
 | `tests/common/` | 画像生成ヘルパー。`src/test_helpers.rs` が `include!` してユニットテストでも共有する |
-| `ui/src/**/*.test.ts` | UI のテスト (Vitest)。ズーム・パンの計算、表示用の文字列、ショートカットの判定、ライセンス式の判定 |
+| `ui/src/**/*.test.{ts,tsx}` | UI のテスト (Vitest)。ズーム・パンの計算、表示用の文字列、ショートカットの判定、ライセンス式の判定。コンポーネントのテスト (`.test.tsx`、入力部品・ダイアログ・設定パネル・タイトルバー・ステータスバー・プレビューの操作・ショートカット・更新画面。canvas の描画結果は対象外) は React Testing Library を使い (共有ヘルパーは `ui/src/test/`)、ファイル先頭の `// @vitest-environment jsdom` で DOM を用意する (それ以外は Node 環境) |
 
 ## 依存関係の監査
 
