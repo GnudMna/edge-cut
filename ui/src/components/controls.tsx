@@ -65,10 +65,11 @@ interface NumberFieldProps {
   width?: number;
 }
 
-/** 数値の直接入力。Enter・フォーカスを外したときに範囲内へ収めて確定する */
+/** 数値の直接入力。Enter・フォーカスを外したときに範囲内へ収めて確定し、Esc で取り消す */
 export function NumberField({ value, min, max, onCommit, disabled, label, unit, width = 56 }: NumberFieldProps) {
   const [text, setText] = useState(String(value));
   const focused = useRef(false);
+  const cancelled = useRef(false);
 
   useEffect(() => {
     if (!focused.current) setText(String(value));
@@ -94,15 +95,21 @@ export function NumberField({ value, min, max, onCommit, disabled, label, unit, 
         }}
         onBlur={(e) => {
           focused.current = false;
+          if (cancelled.current) {
+            cancelled.current = false;
+            setText(String(value));
+            return;
+          }
           commit(e.currentTarget.value);
         }}
         onChange={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
-            commit(e.currentTarget.value);
+            // 確定は onBlur に任せる (ここでも確定すると onCommit が 2 回呼ばれる)
             e.currentTarget.blur();
           } else if (e.key === "Escape") {
-            setText(String(value));
+            // blur() は再描画前に onBlur を呼ぶため、入力欄の値は使わせない
+            cancelled.current = true;
             e.currentTarget.blur();
           } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();

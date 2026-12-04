@@ -55,7 +55,7 @@ export type ShortcutOutcome =
 /**
  * ショートカットに対応するコマンドを決める
  *
- * ダイアログの表示中は受け付けない。文字入力中や文字列の選択中は、コピー・貼り付け・Delete を入力欄に任せる
+ * ダイアログの表示中は受け付けない。文字入力中や文字列の選択中は、コピー・貼り付け・Delete を入力欄に任せる。文字入力中の Esc も入力欄に任せる
  */
 export function resolveShortcut(
   shortcut: Shortcut,
@@ -77,6 +77,7 @@ export function resolveShortcut(
     case "clear":
       return ctx.typing ? { handled: false } : { handled: true, command: { type: "clear" } };
     case "cancel":
+      if (ctx.typing) return { handled: false };
       if (state.picking) return { handled: true, command: { type: "setPickMode", enabled: false } };
       if (state.batchRunning) return { handled: true, command: { type: "cancelBatch" } };
       return { handled: false };

@@ -60,6 +60,12 @@ describe("resolveShortcut", () => {
     expect(resolveShortcut("save", idle, typing).handled).toBe(true);
   });
 
+  it("文字入力中の Esc はスポイトの解除も一括処理の中止もしないこと", () => {
+    const typing = { typing: true, hasSelection: false };
+    expect(resolveShortcut("cancel", { ...idle, picking: true }, typing)).toEqual({ handled: false });
+    expect(resolveShortcut("cancel", { ...idle, batchRunning: true }, typing)).toEqual({ handled: false });
+  });
+
   it("文字列の選択中はコピーを既定の動作に任せること", () => {
     expect(resolveShortcut("copy", idle, { typing: false, hasSelection: true })).toEqual({ handled: false });
     expect(resolveShortcut("paste", idle, { typing: false, hasSelection: true }).handled).toBe(true);
