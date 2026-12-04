@@ -20,7 +20,8 @@ impl App {
     ///
     /// `read_dir` や `is_dir` はネットワークドライブや大量のファイルで長く待つ場合があるため、
     /// UI スレッドでは行わない。結果は `IoMsg::DropScanned` で通知され、
-    /// `poll_io` から `apply_scanned_drop` で処理する。新しいドロップが始まると古い結果は無視する
+    /// `poll_io` から `apply_scanned_drop` で処理する
+    /// 新しいドロップ・読み込み・貼り付け・クリアがあると古い結果は無視する
     ///
     /// # Arguments
     /// * `paths` - ドロップされたパス

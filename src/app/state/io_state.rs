@@ -62,7 +62,7 @@ pub(in crate::app) enum IoMsg {
     },
     /// ドロップされたパスの展開・振り分けの完了
     DropScanned {
-        /// ドロップ要求 ID。後続のドロップで無効化された結果を無視するために使用する
+        /// ドロップ要求 ID。後続の操作で無効化された結果を無視するために使用する
         request_id: u64,
         /// 振り分けの結果、または失敗時のステータスメッセージ
         result: Result<ScannedDrop, String>,
@@ -139,7 +139,7 @@ pub(in crate::app) struct IoState {
     pub loading: bool,
     /// 実行中の保存スレッド
     pub save_handles: Vec<JoinHandle<()>>,
-    /// ドロップ要求 ID。新しいドロップのたびに更新し、古い展開結果を無視する
+    /// ドロップ要求 ID。新しいドロップ・読み込み・貼り付け・クリアで更新し、古い展開結果を無視する
     pub drop_request_id: u64,
     /// 読み込み完了時のステータスに追記する補足 (ドロップ時の除外件数など)
     pub load_note: Option<String>,
@@ -199,9 +199,10 @@ impl Default for IoState {
 }
 
 impl IoState {
-    /// 進行中の読み込みを打ち切り、古い結果を無視する
+    /// 進行中の読み込みとドロップの展開を打ち切り、古い結果を無視する
     pub(in crate::app) fn abort_load(&mut self) {
         self.load_request_id = self.load_request_id.wrapping_add(1);
+        self.drop_request_id = self.drop_request_id.wrapping_add(1);
         self.load_note = None;
         self.loading = false;
     }

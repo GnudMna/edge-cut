@@ -149,7 +149,7 @@ impl App {
                     self.handle_dropped_paths(paths);
                 }
                 IoMsg::DropScanned { request_id, result } => {
-                    // 後続のドロップで無効化された結果は捨てる
+                    // 後続のドロップ・読み込み・貼り付け・クリアで無効化された結果は捨てる
                     if request_id != self.io.drop_request_id {
                         continue;
                     }
