@@ -8,7 +8,7 @@ import { Inspector } from "./components/Inspector";
 import { Preview } from "./components/Preview";
 import { StatusBar } from "./components/StatusBar";
 import { TitleBar } from "./components/TitleBar";
-import { isTextInput, resolveShortcut, shortcutFor } from "./lib/shortcuts";
+import { isFormControl, isTextInput, resolveShortcut, shortcutFor } from "./lib/shortcuts";
 import type { ResizeEdge, Snapshot } from "./types";
 
 export function App() {
@@ -69,7 +69,11 @@ function useShortcuts(s: Snapshot | null) {
           picking: s.background.picking,
           batchRunning: s.batch.running,
         },
-        { typing: isTextInput(e.target), hasSelection: (window.getSelection()?.toString() ?? "") !== "" },
+        {
+          typing: isTextInput(e.target),
+          onControl: isFormControl(e.target),
+          hasSelection: (window.getSelection()?.toString() ?? "") !== "",
+        },
       );
       if (!outcome.handled) return;
       if (outcome.command) send(outcome.command);

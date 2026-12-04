@@ -34,7 +34,7 @@ describe("shortcutFor", () => {
 
 describe("resolveShortcut", () => {
   const idle = { dialogOpen: false, picking: false, batchRunning: false };
-  const none = { typing: false, hasSelection: false };
+  const none = { typing: false, onControl: false, hasSelection: false };
 
   it("対応するコマンドを返すこと", () => {
     expect(resolveShortcut("open", idle, none)).toEqual({ handled: true, command: { type: "openImage" } });
@@ -51,24 +51,31 @@ describe("resolveShortcut", () => {
     }
   });
 
-  it("文字入力中は貼り付け・コピー・Delete を入力欄に任せること", () => {
-    const typing = { typing: true, hasSelection: false };
+  it("文字入力中は貼り付け・コピーを入力欄に任せること", () => {
+    const typing = { typing: true, onControl: true, hasSelection: false };
     expect(resolveShortcut("paste", idle, typing)).toEqual({ handled: false });
     expect(resolveShortcut("copy", idle, typing)).toEqual({ handled: false });
-    expect(resolveShortcut("clear", idle, typing)).toEqual({ handled: false });
     // 保存は入力中でも効く
     expect(resolveShortcut("save", idle, typing).handled).toBe(true);
   });
 
+  it("入力部品の操作中は Delete だけを受け付けないこと", () => {
+    const onControl = { ...none, onControl: true };
+    expect(resolveShortcut("clear", idle, onControl)).toEqual({ handled: false });
+    expect(resolveShortcut("paste", idle, onControl).handled).toBe(true);
+    expect(resolveShortcut("copy", idle, onControl).handled).toBe(true);
+    expect(resolveShortcut("cancel", { ...idle, picking: true }, onControl).handled).toBe(true);
+  });
+
   it("文字入力中の Esc はスポイトの解除も一括処理の中止もしないこと", () => {
-    const typing = { typing: true, hasSelection: false };
+    const typing = { typing: true, onControl: true, hasSelection: false };
     expect(resolveShortcut("cancel", { ...idle, picking: true }, typing)).toEqual({ handled: false });
     expect(resolveShortcut("cancel", { ...idle, batchRunning: true }, typing)).toEqual({ handled: false });
   });
 
   it("文字列の選択中はコピーを既定の動作に任せること", () => {
-    expect(resolveShortcut("copy", idle, { typing: false, hasSelection: true })).toEqual({ handled: false });
-    expect(resolveShortcut("paste", idle, { typing: false, hasSelection: true }).handled).toBe(true);
+    expect(resolveShortcut("copy", idle, { ...none, hasSelection: true })).toEqual({ handled: false });
+    expect(resolveShortcut("paste", idle, { ...none, hasSelection: true }).handled).toBe(true);
   });
 
   it("一括トリミングの実行中は再実行せず、既定の動作だけ止めること", () => {
