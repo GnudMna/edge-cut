@@ -115,7 +115,7 @@ impl App {
         let dir = self.prefs.auto_save_dir.clone();
         let format = self.prefs.output_format;
         let key = AutoSaveKey {
-            load_request_id: self.io.load_request_id,
+            load_request_id: self.image.load_request_id,
             info,
             format,
             jpeg_quality: self.prefs.jpeg_quality,
@@ -296,11 +296,11 @@ fn save_dialog_formats(first: Option<OutputFormat>) -> Vec<OutputFormat> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     use super::{resolve_save_path, save_dialog_formats, with_default_extension};
     use crate::app::actions::test_helpers::{
-        poll_io_until, poll_trim_until_idle, trimmed_image_state,
+        make_test_image, poll_io_until, poll_trim_until_idle, trimmed_image_state,
     };
     use crate::app::state::{App, ImageState, SaveKind, Settings, UpdateUiPhase};
     use crate::image_output::OutputFormat;
@@ -394,6 +394,41 @@ mod tests {
         );
     }
 
+    /// 読み込み中に表示中の画像を自動保存しても、読み込み後の画像の自動保存を飛ばさないこと
+    ///
+    /// 2 つの画像の矩形と設定が同じ場合を対象とする
+    #[test]
+    fn auto_save_during_load_does_not_skip_loaded_image() {
+        let input = tempfile::tempdir().unwrap();
+        let next = input.path().join("next.png");
+        make_test_image().save(&next).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::default();
+        app.prefs.auto_save_dir = tmp.path().to_path_buf();
+        app.set_original_image(
+            make_test_image(),
+            None,
+            None,
+            String::new(),
+            "shown.png".into(),
+        );
+        assert!(poll_trim_until_idle(&mut app));
+
+        // 次の画像の読み込み中に自動保存を有効にし、表示中の画像を保存する
+        app.load_image_from_path(&next);
+        app.prefs.auto_save = true;
+        app.request_auto_save();
+        let shown = tmp.path().join("shown_trimmed.png");
+        assert!(poll_io_until(&mut app, |a| shown.is_file()
+            && a.image.source_name.as_deref()
+                == Some(Path::new("next.png"))));
+
+        // 読み込んだ画像も保存する
+        assert!(poll_trim_until_idle(&mut app));
+        let loaded = tmp.path().join("next_trimmed.png");
+        assert!(poll_io_until(&mut app, |_| loaded.is_file()));
+    }
+
     /// 自動保存が元画像名でファイルを作成し、2 回目は上書きせず連番を付けること
     #[test]
     fn auto_save_uses_source_name_and_avoids_overwrite() {
@@ -417,7 +452,7 @@ mod tests {
         assert!(poll_io_until(&mut app, |_| first.is_file()));
 
         // 別の画像を同名で読み込んだ場合は既存ファイルを残したまま連番で保存する
-        app.io.abort_load();
+        app.image.load_request_id += 1;
         app.auto_save_if_enabled();
         let second = tmp.path().join("photo_trimmed_2.png");
         assert!(poll_io_until(&mut app, |_| second.is_file()));

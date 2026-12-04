@@ -18,6 +18,10 @@ use crate::trim::TrimInfo;
 pub(in crate::app) struct ImageState {
     /// 読み込んだ元画像
     pub original: Option<Arc<DynamicImage>>,
+    /// 元画像を設定した時点の読み込み要求 ID
+    ///
+    /// 次の画像の読み込み中は `IoState::load_request_id` が先に進むため、表示中の画像の識別にはこちらを使う
+    pub load_request_id: u64,
     /// 元画像のファイル名 (クリップボード由来は拡張子なしの `clipboard`)
     ///
     /// 出力ファイル名と、出力形式が `Original` のときの形式の決定に使う

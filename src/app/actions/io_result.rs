@@ -41,6 +41,7 @@ impl App {
         self.image.prepare_for_load();
         self.status = status;
         self.image.original = Some(Arc::new(img));
+        self.image.load_request_id = self.io.load_request_id;
         self.image.icc_profile = icc_profile.map(Arc::from);
         self.image.preview_fill = None;
         self.image.dpi = dpi;
