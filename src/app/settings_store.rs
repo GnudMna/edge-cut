@@ -1,13 +1,17 @@
 //! 設定ファイルの読み書き
 //!
 //! 設定は `%APPDATA%\EdgeCut\settings.json` (ポータブル版は `<実行フォルダ>\data\settings.json`) に JSON で保存する。
+//! 保存はディスクへの同期を伴い、保存先が遅いと時間がかかるため、`SettingsSaver` の専用スレッドで行う
 
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::{self, Sender};
+use std::thread::{self, JoinHandle};
 
-use super::state::Settings;
+use super::state::{Settings, SharedDeadline, join_with_timeout, shutdown_deadline};
 use crate::install_layout;
+use crate::panic_message::catch_panic;
 
 /// 設定ファイル名
 const SETTINGS_FILE_NAME: &str = "settings.json";
@@ -111,6 +115,73 @@ impl SettingsStore {
 }
 
 // ======================================================================
+// 保存スレッド
+// ======================================================================
+/// 設定を専用スレッドで保存する
+///
+/// 依頼した順に保存し、保存中に届いた依頼は最後のものだけを書く。保存の失敗は標準エラーへ出力する。
+/// 破棄時は依頼済みの保存の完了を、共有された期限まで待つ
+pub(super) struct SettingsSaver {
+    /// 保存する設定の送信側 (破棄を始めると `None`)
+    tx: Option<Sender<Settings>>,
+    /// 保存スレッド (破棄を始めると `None`)
+    thread: Option<JoinHandle<()>>,
+    /// 終了時の待機期限 (`BatchState` / `IoState` と共有する)
+    deadline: SharedDeadline,
+}
+
+impl SettingsSaver {
+    /// 保存スレッドを起動する
+    ///
+    /// # Arguments
+    /// * `store` - 保存先の設定ファイル
+    /// * `deadline` - 終了時の待機期限の共有先
+    ///
+    /// # Returns
+    /// * `Self` - 保存を受け付ける `SettingsSaver`
+    pub(super) fn spawn(store: SettingsStore, deadline: SharedDeadline) -> Self {
+        let (tx, rx) = mpsc::channel::<Settings>();
+        let thread = thread::spawn(move || {
+            while let Ok(first) = rx.recv() {
+                // 書き込みが遅い場合に古い内容を順に書かないよう、最新の依頼まで読み飛ばす
+                let settings = rx.try_iter().last().unwrap_or(first);
+                match catch_panic(|| store.save(&settings)) {
+                    Ok(Ok(())) => {}
+                    Ok(Err(e)) => eprintln!("設定の保存に失敗: {e}"),
+                    Err(msg) => eprintln!("設定の保存中にエラーが発生: {msg}"),
+                }
+            }
+        });
+        Self {
+            tx: Some(tx),
+            thread: Some(thread),
+            deadline,
+        }
+    }
+
+    /// 設定の保存を依頼する (完了を待たない)
+    ///
+    /// # Arguments
+    /// * `settings` - 保存する設定
+    pub(super) fn save(&self, settings: Settings) {
+        let sent = self.tx.as_ref().is_some_and(|tx| tx.send(settings).is_ok());
+        if !sent {
+            eprintln!("設定の保存に失敗: 保存スレッドが終了している");
+        }
+    }
+}
+
+impl Drop for SettingsSaver {
+    /// 送信側を閉じ、残りの保存の完了を共有された期限まで待つ
+    fn drop(&mut self) {
+        drop(self.tx.take());
+        if let Some(thread) = self.thread.take() {
+            join_with_timeout(thread, shutdown_deadline(&self.deadline));
+        }
+    }
+}
+
+// ======================================================================
 // 解析
 // ======================================================================
 /// 設定ファイル (JSON) を解析する
@@ -147,6 +218,25 @@ mod tests {
         assert!(notice.is_none());
         assert_eq!(loaded.tolerance, 12);
         assert_eq!(loaded.panel_width, 400);
+    }
+
+    /// 保存スレッドを破棄すると、最後に依頼した設定まで書き終えていること
+    #[test]
+    fn saver_writes_latest_settings_before_drop_returns() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SettingsStore::in_dir(tmp.path());
+        let saver = SettingsSaver::spawn(store.clone(), SharedDeadline::default());
+        for tolerance in 1..=20 {
+            saver.save(Settings {
+                tolerance,
+                ..Settings::default()
+            });
+        }
+        drop(saver);
+
+        let (loaded, notice) = store.load();
+        assert!(notice.is_none());
+        assert_eq!(loaded.tolerance, 20);
     }
 
     /// 保存データが無い場合は通知なしで既定の設定になること

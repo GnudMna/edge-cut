@@ -52,7 +52,7 @@ const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 ///
 /// # Returns
 /// * `bool` - 期限内に完了したか
-fn join_with_timeout(handle: JoinHandle<()>, deadline: Instant) -> bool {
+pub(super) fn join_with_timeout(handle: JoinHandle<()>, deadline: Instant) -> bool {
     while !handle.is_finished() {
         if Instant::now() >= deadline {
             return false;
@@ -63,7 +63,7 @@ fn join_with_timeout(handle: JoinHandle<()>, deadline: Instant) -> bool {
     true
 }
 
-/// 終了時の待機期限を `BatchState` と `IoState` で共有するための入れ物
+/// 終了時の待機期限を `BatchState` / `IoState` / `SettingsSaver` で共有するための入れ物
 ///
 /// 最初に破棄された側が期限を 1 つだけ決め、後から破棄される側も同じ期限を使う。
 /// `App` に `Drop` を実装すると構造体更新構文が使えなくなるため、フィールド側で共有する。
@@ -76,7 +76,7 @@ pub(super) type SharedDeadline = Arc<OnceLock<Instant>>;
 ///
 /// # Returns
 /// * `Instant` - 待つのをやめる時刻
-fn shutdown_deadline(shared: &SharedDeadline) -> Instant {
+pub(super) fn shutdown_deadline(shared: &SharedDeadline) -> Instant {
     *shared.get_or_init(|| Instant::now() + SHUTDOWN_JOIN_TIMEOUT)
 }
 

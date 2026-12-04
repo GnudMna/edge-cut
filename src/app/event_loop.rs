@@ -4,7 +4,7 @@
 //! `App` へ反映してから画面状態を UI へ送る。ウィンドウは枠なしで、タイトルバーは UI が描く
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -22,7 +22,7 @@ use super::ipc::{
     BundledView, Command, Effect, ResizeEdge, WindowAction, WindowView, parse_command,
 };
 use super::protocol::{self, PreviewSlot};
-use super::settings_store::SettingsStore;
+use super::settings_store::{SettingsSaver, SettingsStore};
 use super::single_instance;
 use super::state::{App, CloseConfirm, Settings, ThemeMode, WindowGeometry};
 use super::waker::Waker;
@@ -84,12 +84,15 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut web_context = WebContext::new(webview_data_dir());
     let webview = build_webview(&window, &mut web_context, &preview, &proxy, &app.prefs)?;
 
+    let saver =
+        store.map(|store| SettingsSaver::spawn(store, Arc::clone(&app.batch.shutdown_deadline)));
+
     let mut state = LoopState {
         app,
         window,
         webview,
         preview,
-        store,
+        saver,
         bundled: BundledView::locate(),
         drag_hover: false,
         ready: false,
@@ -107,11 +110,13 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         app,
         window,
         webview,
+        saver,
         ..
     } = state;
     drop(webview);
     drop(window);
     drop(app);
+    drop(saver);
     Ok(())
 }
 
@@ -368,8 +373,8 @@ struct LoopState {
     webview: WebView,
     /// カスタムプロトコルへ渡すプレビュー画像
     preview: PreviewSlot,
-    /// 設定ファイル (保存先を決められない場合は `None`)
-    store: Option<SettingsStore>,
+    /// 設定の保存スレッド (保存先を決められない場合は `None`)
+    saver: Option<SettingsSaver>,
     /// 同梱の文書の有無
     bundled: BundledView,
     /// ファイルをドラッグして重ねているか
@@ -462,7 +467,7 @@ impl LoopState {
     /// ウィンドウを閉じる要求を処理する
     ///
     /// 一括トリミングの実行中は確認ダイアログを出して閉じない。閉じるときは先にウィンドウを隠し、
-    /// 設定を保存してからイベントループを終える (保存スレッドの完了は `App` の破棄で待つ)
+    /// 設定の保存を依頼してからイベントループを終える (保存の完了は `run` の後始末で待つ)
     fn request_close(&mut self, control_flow: &mut ControlFlow) {
         if needs_close_confirm(self.app.batch.running, self.app.batch.close_confirm) {
             self.app.batch.close_confirm = CloseConfirm::Asking;
@@ -565,7 +570,7 @@ impl LoopState {
     /// # Arguments
     /// * `force` - 変わっていなくても保存する (終了時)
     fn save_settings(&mut self, force: bool) {
-        let Some(store) = &self.store else {
+        let Some(saver) = &self.saver else {
             return;
         };
         let settings = self.app.settings_to_save();
@@ -575,11 +580,7 @@ impl LoopState {
         match settings_save_action(self.last_saved.as_deref(), &json, force) {
             SaveAction::Skip => return,
             SaveAction::Remember => {}
-            SaveAction::Write => {
-                if let Err(e) = store.save(&settings) {
-                    eprintln!("設定の保存に失敗: {e}");
-                }
-            }
+            SaveAction::Write => saver.save(settings),
         }
         self.last_saved = Some(json);
     }
