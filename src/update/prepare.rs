@@ -2,7 +2,7 @@
 //!
 //! 一時ディレクトリ配下の版ごとの作業フォルダへアセットと署名を取得し、署名・サイズ・SHA-256 を検証する。
 //! ポータブル ZIP は展開して配布物を確かめる。インストール先には触れないため、ここで失敗・中止しても
-//! 動作中の `EdgeCut` に影響しない。現在の版以外の作業フォルダは本体の起動時に削除する。
+//! 動作中の `EdgeCut` に影響しない。現在の版以外の作業フォルダは、更新プログラムが動いていなければ本体の起動時に削除する。
 
 use std::fs::{self, OpenOptions};
 use std::io;
@@ -80,9 +80,10 @@ pub(crate) fn prepare_update_at(
     open_verified_asset(update, &archive_path, &work_dir)
 }
 
-/// 過去の更新で残った作業フォルダのうち、現在のバージョン以外を削除する
+/// 過去の更新で残った作業フォルダのうち、使われていないものを削除する
 ///
-/// 本体の起動時に呼ぶ。削除に失敗したフォルダ (使用中など) は次回起動時に再試行する
+/// 本体の起動時に呼ぶ。現在のバージョンのフォルダは残す。
+/// 残したフォルダと削除に失敗したフォルダ (使用中など) は次回起動時に再び対象にする
 pub(crate) fn cleanup_stale_update_dirs() {
     remove_stale_work_dirs(&update_work_root(), super::current_app_version());
 }
@@ -222,8 +223,9 @@ fn update_work_dir(root: &Path, version: &str) -> Result<PathBuf, UpdateError> {
     Ok(base)
 }
 
-/// `root` 直下のフォルダのうち、`keep_version` と起動中の更新プログラムのコピー先以外を削除する
+/// `root` 直下のフォルダのうち、`keep_version` と起動中の更新プログラムが使うもの以外を削除する
 ///
+/// 更新プログラムの起動中は、そのコピー先に加えて版のフォルダ (ダウンロード・展開先) もすべて残す。
 /// フォルダ以外とシンボリックリンクは対象外。個々の削除失敗は無視する
 ///
 /// # Arguments
@@ -233,21 +235,33 @@ fn remove_stale_work_dirs(root: &Path, keep_version: &str) {
     let Ok(entries) = fs::read_dir(root) else {
         return;
     };
-    for entry in entries.flatten() {
-        // DirEntry::file_type はリンクをたどらないため、リンク先は消さない
-        let is_dir = entry.file_type().is_ok_and(|kind| kind.is_dir());
-        if !is_dir || entry.file_name() == keep_version {
-            continue;
-        }
-        // 更新プログラムが動いている間は、画面 (`WebView2`) のデータを消さない
-        let session = entry
-            .file_name()
-            .to_string_lossy()
-            .starts_with(UPDATER_SESSION_PREFIX);
-        if session && is_exe_in_use(&entry.path().join(UPDATER_EXE_NAME)) {
-            continue;
-        }
+    // DirEntry::file_type はリンクをたどらないため、リンク先は消さない
+    let (sessions, versions): (Vec<_>, Vec<_>) = entries
+        .flatten()
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
+        .partition(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with(UPDATER_SESSION_PREFIX)
+        });
+
+    // 更新プログラムが動いている間は、画面 (`WebView2`) のデータを消さない
+    let (running, finished): (Vec<_>, Vec<_>) = sessions
+        .into_iter()
+        .partition(|entry| is_exe_in_use(&entry.path().join(UPDATER_EXE_NAME)));
+    for entry in finished {
         let _ = fs::remove_dir_all(entry.path());
+    }
+
+    // 本体を閉じても更新は続くため、どの版がダウンロード中か分からない間は版のフォルダを残す
+    if !running.is_empty() {
+        return;
+    }
+    for entry in versions {
+        if entry.file_name() != keep_version {
+            let _ = fs::remove_dir_all(entry.path());
+        }
     }
 }
 
@@ -258,6 +272,7 @@ fn remove_stale_work_dirs(root: &Path, keep_version: &str) {
 mod tests {
     use std::fs::File;
     use std::io::Write;
+    use std::os::windows::fs::OpenOptionsExt;
 
     use zip::ZipWriter;
     use zip::write::SimpleFileOptions;
@@ -325,6 +340,36 @@ mod tests {
         assert!(!root.path().join("updater-1-2").exists());
         // フォルダ以外は対象外
         assert!(root.path().join("note.txt").is_file());
+    }
+
+    /// 更新プログラムの起動中は版のフォルダを削除しないこと
+    ///
+    /// ダウンロード・展開先を消さないため。終了した更新プログラムのフォルダは削除する
+    #[test]
+    fn remove_stale_work_dirs_keeps_versions_while_updater_runs() {
+        const FILE_SHARE_READ: u32 = 1;
+
+        let root = tempfile::tempdir().expect("tempdir");
+        for name in ["0.5.0", "0.3.0", "updater-1-1", "updater-2-2"] {
+            let dir = root.path().join(name);
+            fs::create_dir_all(&dir).expect("create dir");
+            fs::write(dir.join(UPDATER_EXE_NAME), b"x").expect("write exe");
+        }
+        // 書き込みの共有を拒んで開き、起動中の実行ファイルと同じ状態にする
+        let _running = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(root.path().join("updater-2-2").join(UPDATER_EXE_NAME))
+            .expect("open exe");
+
+        remove_stale_work_dirs(root.path(), "0.4.0");
+
+        // 版のフォルダと起動中の更新プログラムは残る
+        assert!(root.path().join("0.5.0").exists());
+        assert!(root.path().join("0.3.0").exists());
+        assert!(root.path().join("updater-2-2").exists());
+        // 終了した更新プログラムのフォルダは消える
+        assert!(!root.path().join("updater-1-1").exists());
     }
 
     /// 親ディレクトリが存在しなくても何もせず終わること

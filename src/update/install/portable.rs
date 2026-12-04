@@ -1,7 +1,7 @@
 //! ポータブル版のファイルの差し替え
 //!
 //! 展開済みの配布物を実行フォルダへコピーする。上書き・削除するファイルは実行フォルダ内の退避フォルダへ移し、
-//! 途中で失敗したら差し替え前の状態へ戻す。利用者のデータ (`data`) は差し替えの対象にしない
+//! 途中で失敗したら差し替え前の状態へ戻す。以前の更新で残った退避フォルダと利用者のデータ (`data`) には触れない
 
 use std::collections::HashSet;
 use std::fs;
@@ -16,7 +16,7 @@ use crate::install_layout::{
 // ======================================================================
 // 定数
 // ======================================================================
-/// 差し替え中に旧ファイルを退避する、実行フォルダ直下のフォルダ名
+/// 差し替え中に旧ファイルを退避する、実行フォルダ直下のフォルダ名 (使用済みなら連番を付ける)
 const BACKUP_DIR_NAME: &str = ".edge-cut-update-backup";
 
 // ======================================================================
@@ -37,8 +37,8 @@ pub(crate) fn install_portable(source_dir: &Path, install_dir: &Path) -> Result<
     let (source_dir, install_dir) = validate_dirs(source_dir, install_dir)?;
     let plan = plan_replace(&source_dir, &install_dir).map_err(|err| replace_failed("", &err))?;
 
-    let backup_dir = install_dir.join(BACKUP_DIR_NAME);
-    remove_dir_if_exists(&backup_dir).map_err(|err| replace_failed(BACKUP_DIR_NAME, &err))?;
+    let backup_dir =
+        unused_backup_dir(&install_dir).map_err(|err| replace_failed(BACKUP_DIR_NAME, &err))?;
 
     let mut journal = Journal::default();
     match apply_plan(&plan, &source_dir, &install_dir, &backup_dir, &mut journal) {
@@ -146,6 +146,19 @@ fn collect_files(dir: &Path, rel: &Path, out: &mut Vec<PathBuf>) -> io::Result<(
     Ok(())
 }
 
+/// まだ存在しない退避フォルダのパスを返す
+///
+/// 残っている退避フォルダには、復元できなかった旧ファイルがある場合があるため再利用も削除もしない
+fn unused_backup_dir(install_dir: &Path) -> io::Result<PathBuf> {
+    let mut dir = install_dir.join(BACKUP_DIR_NAME);
+    let mut number = 1_u32;
+    while dir.try_exists()? {
+        number += 1;
+        dir = install_dir.join(format!("{BACKUP_DIR_NAME}-{number}"));
+    }
+    Ok(dir)
+}
+
 /// 差し替えの対象にしない直下の名前 (利用者のデータと退避フォルダ)
 fn is_reserved_name(name: &str) -> bool {
     name.eq_ignore_ascii_case(PORTABLE_DATA_DIR_NAME) || name.eq_ignore_ascii_case(BACKUP_DIR_NAME)
@@ -246,14 +259,6 @@ impl Journal {
             let _ = fs::remove_dir(dir);
         }
         restored
-    }
-}
-
-/// フォルダがあれば削除する
-fn remove_dir_if_exists(dir: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(dir) {
-        Err(err) if err.kind() != io::ErrorKind::NotFound => Err(err),
-        _ => Ok(()),
     }
 }
 
@@ -369,6 +374,27 @@ mod tests {
         assert_eq!(read(&install.join("docs").join("index.html")), "docs 1");
         assert!(!install.join("docs").join("sub").exists());
         assert!(!install.join(BACKUP_DIR_NAME).exists());
+    }
+
+    /// 以前の更新で残った退避フォルダを削除せずに差し替えること
+    ///
+    /// 復元に失敗した旧ファイルが残っている場合があるため
+    #[test]
+    fn install_portable_keeps_leftover_backup() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (source, install) = (tmp.path().join("new"), tmp.path().join("app"));
+        portable(&source, "2");
+        portable(&install, "1");
+        let leftover = install.join(BACKUP_DIR_NAME).join(APP_EXE_NAME);
+        write(&leftover, "app 0");
+
+        install_portable(&source, &install).expect("install");
+
+        // 差し替えは行い、残っていた退避ファイルはそのままにする
+        assert_eq!(read(&install.join(APP_EXE_NAME)), "app 2");
+        assert_eq!(read(&leftover), "app 0");
+        // 今回使った退避フォルダは残さない
+        assert!(!install.join(format!("{BACKUP_DIR_NAME}-2")).exists());
     }
 
     /// ポータブル版でない差し替え先や入れ子のフォルダを拒否すること
