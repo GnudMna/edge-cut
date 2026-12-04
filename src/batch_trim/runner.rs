@@ -2,7 +2,8 @@
 //!
 //! ファイル単位の並列処理・キャンセル・集計を担う。
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -30,6 +31,7 @@ use crate::trim::{AspectFit, AspectRatio, apply_trim, detect_trim_with_options};
 /// 同時に処理するファイルの見積もりメモリの合計は `BATCH_MEMORY_BUDGET_BYTES` までに抑える
 /// 各ファイルの処理開始前にキャンセルフラグを確認し、処理中のファイルは完了まで続ける
 /// 出力パスが既存ファイルと衝突する場合は連番サフィックスで回避する
+/// 上書き設定が有効でも、入力ファイルは上書きしない
 /// 1 ファイルの処理が panic した場合はそのファイルを `BatchFileError::Panic` として集計し、残りを続ける
 ///
 /// # Arguments
@@ -74,8 +76,18 @@ pub(super) fn run_batch_trim_with_workers(
 ) -> BatchTrimResult {
     let budget = MemoryBudget::new(BATCH_MEMORY_BUDGET_BYTES);
     let written = Mutex::new(HashMap::new());
+    // 出力で置き換えないよう、書き込みを始める前に入力の実体パスを集める
+    // 正規化できない入力はファイルが存在せず、上書きされることもない
+    let inputs: HashSet<PathBuf> = if params.save_options.overwrite {
+        paths
+            .iter()
+            .filter_map(|p| fs::canonicalize(p).ok())
+            .collect()
+    } else {
+        HashSet::new()
+    };
     run_batch_with(paths, out_dir, cancel, on_progress, workers, |path| {
-        process_one(path, out_dir, params, &budget, &written)
+        process_one(path, out_dir, params, &budget, &written, &inputs)
     })
 }
 
@@ -234,15 +246,18 @@ fn process_guarded(
 /// 出力サイズはトリム結果を待たず、ヘッダの寸法と設定から求めた上限で見積もる
 /// (確保後に増やすと、待つ間に元画像が残ったまま他のワーカーがデコードして予算を超えるため)
 /// 上書き設定が有効でも、この実行で同じ出力名になる入力同士は連番で分け、互いに上書きしないようにする
+/// 出力名が入力ファイルを指す場合も連番で避ける
 ///
 /// # Arguments
-/// * `written` - この実行で割り当てた出力名ごとの件数 (上書き設定が有効なときだけ使う)
+/// * `written` - この実行で割り当てた出力名ごとの連番 (上書き設定が有効なときだけ使う)
+/// * `inputs` - 正規化した入力ファイルパス (上書き設定が有効なときだけ使う)
 fn process_one(
     path: &Path,
     out_dir: &Path,
     params: BatchTrimParams,
     budget: &MemoryBudget,
     written: &Mutex<HashMap<String, usize>>,
+    inputs: &HashSet<PathBuf>,
 ) -> Result<bool, BatchFileError> {
     // ヘッダの検証後、デコード前に見積もり分を確保する
     let (
@@ -267,23 +282,34 @@ fn process_one(
         let stem = trimmed_file_stem(path);
         let ext = params.format.resolve_extension(path, source_format);
         // この実行で同じ出力名になる入力は、2 件目から `_2`, `_3`, ... の名前で上書きする
-        // 先頭の入力が基底名を取るため、並列でも互いの出力を上書きしない
+        // 番号はロック中に割り当てるため、並列でも互いの出力を上書きしない
         // Windows のファイル名は大文字小文字を区別しないため、小文字にそろえて数える
         let key = out_dir
             .join(format!("{stem}.{ext}"))
             .to_string_lossy()
             .to_lowercase();
+        let numbered = |n: usize| {
+            if n == 1 {
+                stem.clone()
+            } else {
+                format!("{stem}_{n}")
+            }
+        };
+        // 大文字小文字や表記の違いを吸収するため、実体パスで入力と照合する
+        let is_input = |n: usize| {
+            fs::canonicalize(out_dir.join(format!("{}.{ext}", numbered(n))))
+                .is_ok_and(|p| inputs.contains(&p))
+        };
         let nth = {
             let mut counts = written.lock().unwrap_or_else(PoisonError::into_inner);
             let count = counts.entry(key).or_insert(0_usize);
             *count += 1;
+            while is_input(*count) {
+                *count += 1;
+            }
             *count
         };
-        let stem = if nth == 1 {
-            stem
-        } else {
-            format!("{stem}_{nth}")
-        };
+        let stem = numbered(nth);
         save_image_unique_with(
             &trimmed,
             icc_profile.as_deref(),
