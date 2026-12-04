@@ -23,6 +23,7 @@ use super::ipc::{
 };
 use super::protocol::{self, PreviewSlot};
 use super::settings_store::SettingsStore;
+use super::single_instance;
 use super::state::{App, CloseConfirm, Settings, ThemeMode, WindowGeometry};
 use super::waker::Waker;
 use crate::consts::{
@@ -131,6 +132,7 @@ fn build_window(
 ) -> Result<Window, tao::error::OsError> {
     let mut builder = WindowBuilder::new()
         .with_title(APP_NAME)
+        .with_window_classname(single_instance::WINDOW_CLASS_NAME)
         .with_inner_size(LogicalSize::new(
             DEFAULT_WINDOW_WIDTH,
             DEFAULT_WINDOW_HEIGHT,

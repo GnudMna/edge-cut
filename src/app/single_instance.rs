@@ -11,6 +11,12 @@ use std::path::PathBuf;
 /// ロックファイル名 (`%TEMP%` に置く)
 const LOCK_FILE_NAME: &str = "EdgeCut.instance.lock";
 
+/// 本体のウィンドウクラス名
+///
+/// タイトルだけでは同名の別ウィンドウ (`EdgeCut` フォルダを開いたエクスプローラーなど) と
+/// 区別できないため、本体のウィンドウに固有の名前を付けて探す
+pub(super) const WINDOW_CLASS_NAME: &str = "EdgeCut.MainWindow";
+
 /// 起動中の本体が持つロック (破棄すると解放する)
 #[derive(Debug)]
 pub(super) struct InstanceGuard {
@@ -68,7 +74,7 @@ fn acquire_at(path: &std::path::Path) -> io::Result<Option<InstanceGuard>> {
 /// # Returns
 /// * `bool` - ウィンドウが見つかって前面に出せたら `true` (起動直後でまだ作られていないなどは `false`)
 pub(super) fn activate_existing_window() -> bool {
-    win32::activate_window_titled(crate::consts::APP_NAME)
+    win32::activate_window(WINDOW_CLASS_NAME, crate::consts::APP_NAME)
 }
 
 /// ウィンドウの前面化に使う Win32 API
@@ -96,21 +102,27 @@ mod win32 {
         fn SetForegroundWindow(hwnd: isize) -> i32;
     }
 
-    /// タイトルが完全一致する最上位ウィンドウを前面に出す
+    /// 文字列を NUL 終端の UTF-16 に変換する
+    fn to_wide(text: &str) -> Vec<u16> {
+        std::ffi::OsStr::new(text)
+            .encode_wide()
+            .chain(std::iter::once(0))
+            .collect()
+    }
+
+    /// クラス名とタイトルが一致する最上位ウィンドウを前面に出す
     ///
     /// # Arguments
+    /// * `class_name` - ウィンドウクラス名
     /// * `title` - ウィンドウのタイトル
     ///
     /// # Returns
     /// * `bool` - ウィンドウが見つかったら `true`
-    pub(super) fn activate_window_titled(title: &str) -> bool {
-        let wide: Vec<u16> = std::ffi::OsStr::new(title)
-            .encode_wide()
-            .chain(std::iter::once(0))
-            .collect();
-        // SAFETY: `wide` は NUL 終端の UTF-16 文字列で、呼び出しの間は有効。
-        // クラス名に null を渡すのは API が認めている (タイトルだけで探す)
-        let hwnd = unsafe { FindWindowW(std::ptr::null(), wide.as_ptr()) };
+    pub(super) fn activate_window(class_name: &str, title: &str) -> bool {
+        let wide_class = to_wide(class_name);
+        let wide_title = to_wide(title);
+        // SAFETY: `wide_class` と `wide_title` は NUL 終端の UTF-16 文字列で、呼び出しの間は有効
+        let hwnd = unsafe { FindWindowW(wide_class.as_ptr(), wide_title.as_ptr()) };
         if hwnd == 0 {
             return false;
         }
@@ -123,6 +135,81 @@ mod win32 {
             SetForegroundWindow(hwnd);
         }
         true
+    }
+
+    // ======================================================================
+    // テスト
+    // ======================================================================
+    /// 検索対象にする非表示のウィンドウ (破棄すると閉じる)
+    #[cfg(test)]
+    pub(super) struct HiddenWindow(isize);
+
+    #[cfg(test)]
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        /// ウィンドウを作る (失敗すれば 0)
+        fn CreateWindowExW(
+            ex_style: u32,
+            class_name: *const u16,
+            window_name: *const u16,
+            style: u32,
+            x: i32,
+            y: i32,
+            width: i32,
+            height: i32,
+            parent: isize,
+            menu: isize,
+            instance: isize,
+            param: *const std::ffi::c_void,
+        ) -> isize;
+        /// ウィンドウを破棄する
+        fn DestroyWindow(hwnd: isize) -> i32;
+    }
+
+    #[cfg(test)]
+    impl HiddenWindow {
+        /// 登録済みのクラスで非表示の最上位ウィンドウを作る
+        ///
+        /// # Arguments
+        /// * `class_name` - ウィンドウクラス名
+        /// * `title` - ウィンドウのタイトル
+        ///
+        /// # Returns
+        /// * `HiddenWindow` - 作ったウィンドウ
+        pub(super) fn new(class_name: &str, title: &str) -> Self {
+            let wide_class = to_wide(class_name);
+            let wide_title = to_wide(title);
+            // SAFETY: 文字列は NUL 終端の UTF-16 で呼び出しの間は有効。
+            // 親・メニュー・インスタンス・追加データは省略 (0 / null) できる
+            let hwnd = unsafe {
+                CreateWindowExW(
+                    0,
+                    wide_class.as_ptr(),
+                    wide_title.as_ptr(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    std::ptr::null(),
+                )
+            };
+            assert_ne!(hwnd, 0, "テスト用のウィンドウを作れなかった");
+            Self(hwnd)
+        }
+    }
+
+    #[cfg(test)]
+    impl Drop for HiddenWindow {
+        fn drop(&mut self) {
+            // SAFETY: `self.0` は同じスレッドで作ったウィンドウのハンドル
+            unsafe {
+                DestroyWindow(self.0);
+            }
+        }
     }
 }
 
@@ -284,8 +371,21 @@ mod tests {
     /// 該当するウィンドウが無いときは `false` を返し、何も操作しないこと
     #[test]
     fn activating_missing_window_returns_false() {
-        assert!(!win32::activate_window_titled(
+        assert!(!win32::activate_window(
+            WINDOW_CLASS_NAME,
             "EdgeCut-test-no-such-window-3f9c1d7a"
         ));
+    }
+
+    /// タイトルが同じでもクラス名が異なるウィンドウは対象にしないこと
+    #[test]
+    fn window_with_other_class_is_ignored() {
+        let title = "EdgeCut-test-other-class-8b2e4c10";
+        let _window = win32::HiddenWindow::new("STATIC", title);
+
+        // 同じタイトルのウィンドウがあっても、クラス名が違えば見つからない
+        assert!(!win32::activate_window(WINDOW_CLASS_NAME, title));
+        // クラス名も一致すれば見つかる
+        assert!(win32::activate_window("STATIC", title));
     }
 }
