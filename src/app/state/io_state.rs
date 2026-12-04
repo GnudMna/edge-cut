@@ -155,6 +155,8 @@ pub(in crate::app) struct IoState {
     ///
     /// 親を指定するとダイアログがモーダルになり、メインウィンドウの裏に隠れない
     pub dialog_template: rfd::FileDialog,
+    /// 親ウィンドウを設定済みの確認メッセージの雛形
+    pub message_template: rfd::MessageDialog,
     /// 終了時の待機期限 (`BatchState` と共有する)
     pub shutdown_deadline: super::SharedDeadline,
 }
@@ -193,6 +195,7 @@ impl Default for IoState {
             auto_save_status: None,
             dialog_open: false,
             dialog_template: rfd::FileDialog::new(),
+            message_template: rfd::MessageDialog::new(),
             shutdown_deadline: super::SharedDeadline::default(),
         }
     }
