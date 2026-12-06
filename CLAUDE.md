@@ -35,8 +35,9 @@ RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items # rustdo
 ```
 
 - ツールチェーンは `rust-toolchain.toml` で 1.100 固定、edition 2024
-- `clippy::pedantic` を warn で有効化し、`unsafe_code` は deny (理由付きの `#[expect(unsafe_code, reason = ...)]` で許可するのは `src/app/single_instance.rs` の `win32` モジュールだけ)。`clippy::undocumented_unsafe_blocks` も warn で有効化し、`unsafe` ブロックには `// SAFETY:` コメントを必須とする。`clippy::unwrap_used` / `clippy::expect_used` も warn で有効化し、本体コードでは `unwrap` / `expect` を使わない (テストは `clippy.toml` で対象外。`build.rs` は理由付きの `#![expect]` で許可)
-- rustfmt の `max_width` は 100
+- lint・rustfmt の設定は [docs/dev/testing.md の静的解析と整形の設定](docs/dev/testing.md#静的解析と整形の設定) を参照。`clippy::pedantic` も `-D warnings` でエラーになる。特に間違えやすいのは次の 2 点
+    - 本体コードで `unwrap` / `expect` を使わない (テストは可)
+    - `unsafe` は `src/app/single_instance.rs` の `win32` モジュールの外に書かない。書く場合は `// SAFETY:` コメントを付ける
 
 ## 実装時の注意
 

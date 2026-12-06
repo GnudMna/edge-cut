@@ -89,7 +89,7 @@ mod tests {
     use std::time::Duration;
 
     use crate::app::actions::test_helpers::{make_test_image, poll_io_until, trimmed_image_state};
-    use crate::app::state::{App, ImageState};
+    use crate::app::state::{App, ImageState, IoMsg, ScannedDrop};
 
     // ======================================================================
     // clear_image()
@@ -231,5 +231,53 @@ mod tests {
 
         assert!(app.image.original.is_none());
         assert!(app.status.contains("画像を開く"), "status = {}", app.status);
+    }
+
+    /// ドロップの確認中に `clear_image()` した場合、遅れて届いた展開結果を無視すること
+    #[test]
+    fn clear_image_discards_pending_drop_scan() {
+        let mut app = App::default();
+        app.handle_dropped_paths(vec!["a.txt".into()]);
+        let request_id = app.io.drop_request_id;
+        app.clear_image();
+        send_drop_scan(&app, request_id);
+        app.poll_io();
+
+        assert!(app.status.contains("画像を開く"), "status = {}", app.status);
+    }
+
+    /// ドロップの確認中に別の画像を読み込んだ場合、遅れて届いた展開結果を無視すること
+    #[test]
+    fn load_image_from_path_discards_pending_drop_scan() {
+        let mut app = App::default();
+        app.handle_dropped_paths(vec!["a.txt".into()]);
+        let request_id = app.io.drop_request_id;
+        app.load_image_from_path(Path::new("/nonexistent/path/image.png"));
+        // 読み込みの完了後に展開結果が届く順序にする
+        let done = poll_io_until(&mut app, |a| a.status.contains("読み込みエラー"));
+        assert!(done, "status = {}", app.status);
+        send_drop_scan(&app, request_id);
+        app.poll_io();
+
+        assert!(
+            app.status.contains("読み込みエラー"),
+            "status = {}",
+            app.status
+        );
+    }
+
+    /// 対応画像のないドロップの展開結果を送る
+    fn send_drop_scan(app: &App, request_id: u64) {
+        app.io
+            .tx
+            .send(IoMsg::DropScanned {
+                request_id,
+                result: Ok(ScannedDrop {
+                    images: Vec::new(),
+                    skipped: 1,
+                    has_dir: false,
+                }),
+            })
+            .unwrap();
     }
 }

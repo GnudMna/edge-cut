@@ -2,7 +2,7 @@
 
 use std::error::Error;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread;
 
 use crate::app::state::{App, AutoSaveKey, DialogResult, IoMsg, SaveKind, SaveRequest};
@@ -19,6 +19,7 @@ impl App {
     ///
     /// 既定のファイル名と形式は自動保存・一括トリミングと同じ規則 (`trimmed_file_name`) で決め、
     /// ダイアログで入力された拡張子があればそれに従う
+    /// 拡張子を補った後の名前が既存ファイルと重なる場合は、上書きするかを確認する
     /// 保存対象はダイアログを開いた時点の内容とし、選択後は `poll_io` 経由で保存を開始する
     /// 元画像の切り出しも保存スレッドで行う
     ///
@@ -43,6 +44,7 @@ impl App {
             dpi: self.image.dpi,
             ext,
         };
+        let confirm_dialog = self.io.message_template.clone();
         self.spawn_dialog(move |dialog| {
             let mut dialog = dialog.set_file_name(file_name);
             // 元画像のフォルダが分かる場合はそこを初期位置にする
@@ -52,7 +54,11 @@ impl App {
             for f in save_dialog_formats(OutputFormat::from_extension(&request.ext)) {
                 dialog = dialog.add_filter(f.label(), f.extensions());
             }
-            let path = dialog.save_file();
+            let path = dialog.save_file().and_then(|path| {
+                resolve_save_path(&path, &request.ext, |target| {
+                    confirm_overwrite(confirm_dialog, target)
+                })
+            });
             DialogResult::SaveImage { request, path }
         });
     }
@@ -61,13 +67,12 @@ impl App {
     ///
     /// # Arguments
     /// * `request` - 保存対象
-    /// * `path` - ダイアログで選択された保存先
+    /// * `path` - 拡張子の補完と上書き確認を済ませた保存先
     pub(super) fn start_manual_save(&mut self, request: SaveRequest, path: PathBuf) {
         // ダイアログを開いたまま更新の適用が始まった場合もここで止める
         if self.reject_file_work_while_updating() {
             return;
         }
-        let path = with_default_extension(path, &request.ext);
         let options = self.save_options();
         self.spawn_save(SaveKind::Manual, move || {
             let img = apply_trim(&request.original, &request.info);
@@ -110,7 +115,7 @@ impl App {
         let dir = self.prefs.auto_save_dir.clone();
         let format = self.prefs.output_format;
         let key = AutoSaveKey {
-            load_request_id: self.io.load_request_id,
+            load_request_id: self.image.load_request_id,
             info,
             format,
             jpeg_quality: self.prefs.jpeg_quality,
@@ -225,6 +230,48 @@ fn with_default_extension(path: PathBuf, ext: &str) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// ダイアログで入力された保存先から実際の保存先を決める
+///
+/// 保存ダイアログの上書き確認は入力された名前が対象のため、
+/// 拡張子を補って名前が変わり、その名前のファイルが存在する場合は改めて確認する
+///
+/// # Arguments
+/// * `path` - ダイアログで入力された保存先
+/// * `ext` - 補う拡張子 (ドットなし)
+/// * `confirm` - 渡された既存ファイルを上書きしてよいかを返す処理
+///
+/// # Returns
+/// * `Option<PathBuf>` - 保存先。上書きを断られた場合は `None`
+fn resolve_save_path<F>(path: &Path, ext: &str, confirm: F) -> Option<PathBuf>
+where
+    F: FnOnce(&Path) -> bool,
+{
+    let target = with_default_extension(path.to_path_buf(), ext);
+    if target != path && target.exists() && !confirm(&target) {
+        return None;
+    }
+    Some(target)
+}
+
+/// 既存ファイルを上書きするかをメッセージボックスで確認する
+///
+/// # Arguments
+/// * `dialog` - 親ウィンドウを設定済みのメッセージボックス
+/// * `target` - 上書きされる既存ファイル
+///
+/// # Returns
+/// * `bool` - 「はい」が選ばれた場合は `true`
+fn confirm_overwrite(dialog: rfd::MessageDialog, target: &Path) -> bool {
+    let name = target.file_name().unwrap_or_default().to_string_lossy();
+    let answer = dialog
+        .set_level(rfd::MessageLevel::Warning)
+        .set_title("上書きの確認")
+        .set_description(format!("{name} は既に存在します。\n上書きしますか?"))
+        .set_buttons(rfd::MessageButtons::YesNo)
+        .show();
+    answer == rfd::MessageDialogResult::Yes
+}
+
 /// 保存ダイアログのファイル種類フィルタに並べる形式を返す
 ///
 /// 既定で選択される先頭のフィルタを `first` とし、残りは `OutputFormat::ALL` の順に並べる
@@ -249,11 +296,11 @@ fn save_dialog_formats(first: Option<OutputFormat>) -> Vec<OutputFormat> {
 #[cfg(test)]
 mod tests {
     use std::fs;
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
-    use super::{save_dialog_formats, with_default_extension};
+    use super::{resolve_save_path, save_dialog_formats, with_default_extension};
     use crate::app::actions::test_helpers::{
-        poll_io_until, poll_trim_until_idle, trimmed_image_state,
+        make_test_image, poll_io_until, poll_trim_until_idle, trimmed_image_state,
     };
     use crate::app::state::{App, ImageState, SaveKind, Settings, UpdateUiPhase};
     use crate::image_output::OutputFormat;
@@ -347,6 +394,41 @@ mod tests {
         );
     }
 
+    /// 読み込み中に表示中の画像を自動保存しても、読み込み後の画像の自動保存を飛ばさないこと
+    ///
+    /// 2 つの画像の矩形と設定が同じ場合を対象とする
+    #[test]
+    fn auto_save_during_load_does_not_skip_loaded_image() {
+        let input = tempfile::tempdir().unwrap();
+        let next = input.path().join("next.png");
+        make_test_image().save(&next).unwrap();
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App::default();
+        app.prefs.auto_save_dir = tmp.path().to_path_buf();
+        app.set_original_image(
+            make_test_image(),
+            None,
+            None,
+            String::new(),
+            "shown.png".into(),
+        );
+        assert!(poll_trim_until_idle(&mut app));
+
+        // 次の画像の読み込み中に自動保存を有効にし、表示中の画像を保存する
+        app.load_image_from_path(&next);
+        app.prefs.auto_save = true;
+        app.request_auto_save();
+        let shown = tmp.path().join("shown_trimmed.png");
+        assert!(poll_io_until(&mut app, |a| shown.is_file()
+            && a.image.source_name.as_deref()
+                == Some(Path::new("next.png"))));
+
+        // 読み込んだ画像も保存する
+        assert!(poll_trim_until_idle(&mut app));
+        let loaded = tmp.path().join("next_trimmed.png");
+        assert!(poll_io_until(&mut app, |_| loaded.is_file()));
+    }
+
     /// 自動保存が元画像名でファイルを作成し、2 回目は上書きせず連番を付けること
     #[test]
     fn auto_save_uses_source_name_and_avoids_overwrite() {
@@ -370,7 +452,7 @@ mod tests {
         assert!(poll_io_until(&mut app, |_| first.is_file()));
 
         // 別の画像を同名で読み込んだ場合は既存ファイルを残したまま連番で保存する
-        app.io.abort_load();
+        app.image.load_request_id += 1;
         app.auto_save_if_enabled();
         let second = tmp.path().join("photo_trimmed_2.png");
         assert!(poll_io_until(&mut app, |_| second.is_file()));
@@ -608,6 +690,34 @@ mod tests {
         // 対応画像の拡張子は大文字小文字を問わずそのまま使う
         assert_eq!(append("out.jpg"), PathBuf::from("out.jpg"));
         assert_eq!(append("out.WEBP"), PathBuf::from("out.WEBP"));
+    }
+
+    /// 拡張子を補った名前が既存ファイルと重なる場合だけ上書きを確認すること
+    #[test]
+    fn resolve_save_path_confirms_only_for_completed_existing_name() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing = tmp.path().join("v1.2.png");
+        fs::write(&existing, b"old").unwrap();
+        let typed = tmp.path().join("v1.2");
+
+        // 承諾すれば補った名前を返し、断れば保存先なしになる
+        assert_eq!(
+            resolve_save_path(&typed, "png", |p| p == existing),
+            Some(existing.clone())
+        );
+        assert_eq!(resolve_save_path(&typed, "png", |_| false), None);
+
+        // 名前が変わらない場合はダイアログ側で確認済みのため尋ねない
+        assert_eq!(
+            resolve_save_path(&existing, "png", |_| unreachable!()),
+            Some(existing)
+        );
+
+        // 補った名前が存在しない場合は尋ねない
+        assert_eq!(
+            resolve_save_path(&tmp.path().join("new"), "png", |_| unreachable!()),
+            Some(tmp.path().join("new.png"))
+        );
     }
 
     /// 保存ダイアログのフィルタが指定形式を先頭に、`Original` を除く全形式を並べること

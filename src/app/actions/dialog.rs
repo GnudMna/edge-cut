@@ -11,7 +11,7 @@ use crate::panic_message::catch_panic;
 // ファイルダイアログ
 // ======================================================================
 impl App {
-    /// ファイルダイアログの親ウィンドウを設定する
+    /// ファイルダイアログと確認メッセージの親ウィンドウを設定する
     ///
     /// 親を指定したダイアログはモーダルになり、親ウィンドウの裏に隠れない
     ///
@@ -22,6 +22,7 @@ impl App {
         W: HasWindowHandle + HasDisplayHandle,
     {
         self.io.dialog_template = rfd::FileDialog::new().set_parent(parent);
+        self.io.message_template = rfd::MessageDialog::new().set_parent(parent);
     }
 
     /// ファイルダイアログを別スレッドで開き、閉じられたときに結果を `IoMsg::DialogClosed` で通知する
@@ -164,7 +165,7 @@ mod tests {
         assert!(!app.io.dialog_open);
     }
 
-    /// 保存先が選ばれると、ダイアログを開いた時点の内容で保存し、拡張子なしなら補うこと
+    /// 保存先が選ばれると、ダイアログを開いた時点の内容で保存すること
     #[test]
     fn dialog_result_save_image_writes_file() {
         let tmp = tempfile::tempdir().unwrap();
@@ -178,8 +179,7 @@ mod tests {
             ext: "png".into(),
         };
 
-        // 拡張子なしの保存先は設定の形式の拡張子を補う
-        let path = tmp.path().join("out");
+        let path = tmp.path().join("out.png");
         poll_dialog_result(
             &mut app,
             DialogResult::SaveImage {

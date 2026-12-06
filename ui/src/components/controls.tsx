@@ -2,6 +2,7 @@
 
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 
+import { arrowStep, clamp, commitNumber, fillPercent } from "../lib/numeric";
 import { Icon, type IconName } from "./Icon";
 
 // ======================================================================
@@ -64,18 +65,18 @@ interface NumberFieldProps {
   width?: number;
 }
 
-/** 数値の直接入力。Enter・フォーカスを外したときに範囲内へ収めて確定する */
+/** 数値の直接入力。Enter・フォーカスを外したときに範囲内へ収めて確定し、Esc で取り消す */
 export function NumberField({ value, min, max, onCommit, disabled, label, unit, width = 56 }: NumberFieldProps) {
   const [text, setText] = useState(String(value));
   const focused = useRef(false);
+  const cancelled = useRef(false);
 
   useEffect(() => {
     if (!focused.current) setText(String(value));
   }, [value]);
 
   const commit = (raw: string) => {
-    const parsed = Number.parseInt(raw, 10);
-    const next = Number.isNaN(parsed) ? value : Math.min(max, Math.max(min, parsed));
+    const next = commitNumber(raw, value, min, max);
     setText(String(next));
     if (next !== value) onCommit(next);
   };
@@ -94,20 +95,25 @@ export function NumberField({ value, min, max, onCommit, disabled, label, unit, 
         }}
         onBlur={(e) => {
           focused.current = false;
+          if (cancelled.current) {
+            cancelled.current = false;
+            setText(String(value));
+            return;
+          }
           commit(e.currentTarget.value);
         }}
         onChange={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => {
           if (e.key === "Enter") {
-            commit(e.currentTarget.value);
+            // 確定は onBlur に任せる (ここでも確定すると onCommit が 2 回呼ばれる)
             e.currentTarget.blur();
           } else if (e.key === "Escape") {
-            setText(String(value));
+            // blur() は再描画前に onBlur を呼ぶため、入力欄の値は使わせない
+            cancelled.current = true;
             e.currentTarget.blur();
           } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();
-            const step = (e.shiftKey ? 10 : 1) * (e.key === "ArrowUp" ? 1 : -1);
-            const next = Math.min(max, Math.max(min, value + step));
+            const next = clamp(value + (arrowStep(e.key, e.shiftKey) ?? 0), min, max);
             setText(String(next));
             if (next !== value) onCommit(next);
           }
@@ -141,7 +147,7 @@ export function Slider({ label, value, min, max, unit, hint, disabled, onChange,
   const [draft, setDraft] = useState<number | null>(null);
   const dragging = useRef(false);
   const shown = draft ?? value;
-  const percent = max > min ? ((shown - min) / (max - min)) * 100 : 0;
+  const percent = fillPercent(shown, min, max);
 
   const finish = () => {
     if (!dragging.current) return;

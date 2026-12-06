@@ -4,7 +4,7 @@
 //! `App` へ反映してから画面状態を UI へ送る。ウィンドウは枠なしで、タイトルバーは UI が描く
 
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
@@ -22,7 +22,8 @@ use super::ipc::{
     BundledView, Command, Effect, ResizeEdge, WindowAction, WindowView, parse_command,
 };
 use super::protocol::{self, PreviewSlot};
-use super::settings_store::SettingsStore;
+use super::settings_store::{SettingsSaver, SettingsStore};
+use super::single_instance;
 use super::state::{App, CloseConfirm, Settings, ThemeMode, WindowGeometry};
 use super::waker::Waker;
 use crate::consts::{
@@ -83,12 +84,15 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut web_context = WebContext::new(webview_data_dir());
     let webview = build_webview(&window, &mut web_context, &preview, &proxy, &app.prefs)?;
 
+    let saver =
+        store.map(|store| SettingsSaver::spawn(store, Arc::clone(&app.batch.shutdown_deadline)));
+
     let mut state = LoopState {
         app,
         window,
         webview,
         preview,
-        store,
+        saver,
         bundled: BundledView::locate(),
         drag_hover: false,
         ready: false,
@@ -106,11 +110,13 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         app,
         window,
         webview,
+        saver,
         ..
     } = state;
     drop(webview);
     drop(window);
     drop(app);
+    drop(saver);
     Ok(())
 }
 
@@ -131,6 +137,7 @@ fn build_window(
 ) -> Result<Window, tao::error::OsError> {
     let mut builder = WindowBuilder::new()
         .with_title(APP_NAME)
+        .with_window_classname(single_instance::WINDOW_CLASS_NAME)
         .with_inner_size(LogicalSize::new(
             DEFAULT_WINDOW_WIDTH,
             DEFAULT_WINDOW_HEIGHT,
@@ -185,6 +192,111 @@ fn title_bar_visible(g: &WindowGeometry, monitor: (i32, i32, u32, u32)) -> bool 
         && bottom - top >= MIN_VISIBLE_TITLE_HEIGHT
 }
 
+/// 画面の辺の指定を `tao` のリサイズ方向にする
+fn resize_direction(edge: ResizeEdge) -> ResizeDirection {
+    match edge {
+        ResizeEdge::North => ResizeDirection::North,
+        ResizeEdge::NorthEast => ResizeDirection::NorthEast,
+        ResizeEdge::NorthWest => ResizeDirection::NorthWest,
+    }
+}
+
+/// UI のオリジンの URL か
+///
+/// UI 以外からのコマンドと UI 以外への遷移を弾くために使う
+fn is_ui_origin(url: &str) -> bool {
+    url.starts_with(protocol::ORIGIN)
+}
+
+/// 読み込み前の `WebView` の背景色を決める
+///
+/// # Arguments
+/// * `theme` - 設定のテーマ
+/// * `system_dark` - OS がダークテーマか (`System` のときだけ使う)
+fn background_color(theme: ThemeMode, system_dark: bool) -> (u8, u8, u8, u8) {
+    let dark = match theme {
+        ThemeMode::Dark => true,
+        ThemeMode::Light => false,
+        ThemeMode::System => system_dark,
+    };
+    if dark {
+        DARK_BACKGROUND
+    } else {
+        LIGHT_BACKGROUND
+    }
+}
+
+/// 画面状態 (JSON) を UI へ渡すスクリプトにする
+fn snapshot_script(json: &str) -> String {
+    format!("window.__edgecut&&window.__edgecut.receive({json})")
+}
+
+/// ドラッグ & ドロップのイベントを反映する
+///
+/// # Arguments
+/// * `hover` - イベント前の「ファイルを重ねているか」
+/// * `event` - ドラッグ & ドロップのイベント
+///
+/// # Returns
+/// * `(bool, Option<Vec<PathBuf>>)` - イベント後の重ねているか、ドロップされたパス (ドロップ以外は `None`)
+fn apply_drag_drop(hover: bool, event: DragDropEvent) -> (bool, Option<Vec<PathBuf>>) {
+    match event {
+        DragDropEvent::Enter { .. } => (true, None),
+        DragDropEvent::Leave => (false, None),
+        DragDropEvent::Drop { paths, .. } => (false, Some(paths)),
+        _ => (hover, None),
+    }
+}
+
+/// 閉じる要求に対して確認ダイアログを出して閉じずにおくか
+///
+/// 一括トリミングの実行中で、まだ中止を承諾していないときだけ `true`
+fn needs_close_confirm(batch_running: bool, close_confirm: CloseConfirm) -> bool {
+    batch_running && close_confirm != CloseConfirm::Confirmed
+}
+
+/// 次のイベントまでの待ち方を決める
+///
+/// # Arguments
+/// * `debounce_until` - デバウンス中の再計算を始める期限
+/// * `now` - 現在時刻
+fn next_control_flow(debounce_until: Option<Instant>, now: Instant) -> ControlFlow {
+    match debounce_until {
+        Some(until) if until > now => ControlFlow::WaitUntil(until),
+        Some(_) => ControlFlow::Poll,
+        None => ControlFlow::Wait,
+    }
+}
+
+/// 設定の保存で行うこと
+#[derive(Debug, PartialEq, Eq)]
+enum SaveAction {
+    /// 何もしない (前回保存した内容と同じ)
+    Skip,
+    /// 書かずに内容だけ覚える (起動直後で、読み込んだ内容と同じ)
+    Remember,
+    /// ファイルへ書く
+    Write,
+}
+
+/// 設定を保存するか決める
+///
+/// # Arguments
+/// * `last_saved` - 直近に保存 (または読み込み) した設定 (JSON)
+/// * `json` - 現在の設定 (JSON)
+/// * `force` - 変わっていなくても保存する (終了時)
+fn settings_save_action(last_saved: Option<&str>, json: &str, force: bool) -> SaveAction {
+    if force {
+        return SaveAction::Write;
+    }
+    match last_saved {
+        Some(last) if last == json => SaveAction::Skip,
+        // 初回は読み込んだ内容と同じなら書かない (起動しただけで設定ファイルを作らない)
+        None => SaveAction::Remember,
+        Some(_) => SaveAction::Write,
+    }
+}
+
 /// テーマの指定をウィンドウのテーマにする (`System` は OS に任せる)
 fn window_theme(theme: ThemeMode) -> Option<Theme> {
     match theme {
@@ -222,11 +334,7 @@ fn build_webview(
     proxy: &tao::event_loop::EventLoopProxy<UserEvent>,
     prefs: &Settings,
 ) -> wry::Result<WebView> {
-    let dark = match prefs.theme {
-        ThemeMode::Dark => true,
-        ThemeMode::Light => false,
-        ThemeMode::System => window.theme() == Theme::Dark,
-    };
+    let background = background_color(prefs.theme, window.theme() == Theme::Dark);
     let preview = preview.clone();
     let ipc_proxy = proxy.clone();
     let drop_proxy = proxy.clone();
@@ -235,13 +343,9 @@ fn build_webview(
             protocol::respond(&preview, &request)
         })
         .with_url(protocol::START_URL)
-        .with_background_color(if dark {
-            DARK_BACKGROUND
-        } else {
-            LIGHT_BACKGROUND
-        })
+        .with_background_color(background)
         .with_ipc_handler(move |request| {
-            if request.uri().to_string().starts_with(protocol::ORIGIN) {
+            if is_ui_origin(&request.uri().to_string()) {
                 let _ = ipc_proxy.send_event(UserEvent::Ipc(request.into_body()));
             }
         })
@@ -249,7 +353,7 @@ fn build_webview(
             let _ = drop_proxy.send_event(UserEvent::DragDrop(event));
             true
         })
-        .with_navigation_handler(|url| url.starts_with(protocol::ORIGIN))
+        .with_navigation_handler(|url| is_ui_origin(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
         .with_devtools(cfg!(debug_assertions))
@@ -269,8 +373,8 @@ struct LoopState {
     webview: WebView,
     /// カスタムプロトコルへ渡すプレビュー画像
     preview: PreviewSlot,
-    /// 設定ファイル (保存先を決められない場合は `None`)
-    store: Option<SettingsStore>,
+    /// 設定の保存スレッド (保存先を決められない場合は `None`)
+    saver: Option<SettingsSaver>,
     /// 同梱の文書の有無
     bundled: BundledView,
     /// ファイルをドラッグして重ねているか
@@ -346,35 +450,26 @@ impl LoopState {
                 let _ = self.window.drag_window();
             }
             WindowAction::Resize { edge } => {
-                let direction = match edge {
-                    ResizeEdge::North => ResizeDirection::North,
-                    ResizeEdge::NorthEast => ResizeDirection::NorthEast,
-                    ResizeEdge::NorthWest => ResizeDirection::NorthWest,
-                };
-                let _ = self.window.drag_resize_window(direction);
+                let _ = self.window.drag_resize_window(resize_direction(edge));
             }
         }
     }
 
     /// ドラッグ & ドロップを処理する
     fn handle_drag_drop(&mut self, event: DragDropEvent) {
-        match event {
-            DragDropEvent::Enter { .. } => self.drag_hover = true,
-            DragDropEvent::Leave => self.drag_hover = false,
-            DragDropEvent::Drop { paths, .. } => {
-                self.drag_hover = false;
-                self.app.handle_dropped_paths(paths);
-            }
-            _ => {}
+        let (hover, dropped) = apply_drag_drop(self.drag_hover, event);
+        self.drag_hover = hover;
+        if let Some(paths) = dropped {
+            self.app.handle_dropped_paths(paths);
         }
     }
 
     /// ウィンドウを閉じる要求を処理する
     ///
     /// 一括トリミングの実行中は確認ダイアログを出して閉じない。閉じるときは先にウィンドウを隠し、
-    /// 設定を保存してからイベントループを終える (保存スレッドの完了は `App` の破棄で待つ)
+    /// 設定の保存を依頼してからイベントループを終える (保存の完了は `run` の後始末で待つ)
     fn request_close(&mut self, control_flow: &mut ControlFlow) {
-        if self.app.batch.running && self.app.batch.close_confirm != CloseConfirm::Confirmed {
+        if needs_close_confirm(self.app.batch.running, self.app.batch.close_confirm) {
             self.app.batch.close_confirm = CloseConfirm::Asking;
             return;
         }
@@ -433,11 +528,7 @@ impl LoopState {
         }
 
         // デバウンス中の再計算は期限で起きて開始する
-        *control_flow = match self.app.trim_worker.debounce_until {
-            Some(until) if until > Instant::now() => ControlFlow::WaitUntil(until),
-            Some(_) => ControlFlow::Poll,
-            None => ControlFlow::Wait,
-        };
+        *control_flow = next_control_flow(self.app.trim_worker.debounce_until, Instant::now());
     }
 
     /// カスタムプロトコルが返すプレビュー画像を最新にする
@@ -465,8 +556,11 @@ impl LoopState {
         if json == self.last_sent {
             return;
         }
-        let script = format!("window.__edgecut&&window.__edgecut.receive({json})");
-        if self.webview.evaluate_script(&script).is_ok() {
+        if self
+            .webview
+            .evaluate_script(&snapshot_script(&json))
+            .is_ok()
+        {
             self.last_sent = json;
         }
     }
@@ -476,23 +570,17 @@ impl LoopState {
     /// # Arguments
     /// * `force` - 変わっていなくても保存する (終了時)
     fn save_settings(&mut self, force: bool) {
-        let Some(store) = &self.store else {
+        let Some(saver) = &self.saver else {
             return;
         };
         let settings = self.app.settings_to_save();
         let Ok(json) = serde_json::to_string(&settings) else {
             return;
         };
-        if !force && self.last_saved.as_deref() == Some(json.as_str()) {
-            return;
-        }
-        // 初回は読み込んだ内容と同じなら書かない (起動しただけで設定ファイルを作らない)
-        if self.last_saved.is_none() && !force {
-            self.last_saved = Some(json);
-            return;
-        }
-        if let Err(e) = store.save(&settings) {
-            eprintln!("設定の保存に失敗: {e}");
+        match settings_save_action(self.last_saved.as_deref(), &json, force) {
+            SaveAction::Skip => return,
+            SaveAction::Remember => {}
+            SaveAction::Write => saver.save(settings),
         }
         self.last_saved = Some(json);
     }
@@ -503,6 +591,8 @@ impl LoopState {
 // ======================================================================
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
     const MONITOR: (i32, i32, u32, u32) = (0, 0, 1920, 1080);
@@ -545,5 +635,174 @@ mod tests {
     #[test]
     fn window_below_monitor_is_rejected() {
         assert!(!title_bar_visible(&geometry(100, 1070), MONITOR));
+    }
+
+    // ======================================================================
+    // UI との境界
+    // ======================================================================
+    /// UI のオリジンの URL だけを受け付けること
+    #[test]
+    fn only_ui_origin_is_accepted() {
+        assert!(is_ui_origin(protocol::START_URL));
+        assert!(is_ui_origin(&format!("{}extra/path", protocol::ORIGIN)));
+        assert!(!is_ui_origin("https://example.com/"));
+        assert!(!is_ui_origin("file:///C:/Windows/win.ini"));
+        assert!(!is_ui_origin(""));
+    }
+
+    /// 画面状態を UI の受信関数を呼ぶスクリプトにすること
+    #[test]
+    fn snapshot_script_calls_receive_when_bridge_exists() {
+        assert_eq!(
+            snapshot_script(r#"{"a":1}"#),
+            r#"window.__edgecut&&window.__edgecut.receive({"a":1})"#
+        );
+    }
+
+    /// 窓の辺の指定を同じ向きのリサイズ方向にすること
+    #[test]
+    fn resize_edge_maps_to_same_direction() {
+        assert_eq!(resize_direction(ResizeEdge::North), ResizeDirection::North);
+        assert_eq!(
+            resize_direction(ResizeEdge::NorthEast),
+            ResizeDirection::NorthEast
+        );
+        assert_eq!(
+            resize_direction(ResizeEdge::NorthWest),
+            ResizeDirection::NorthWest
+        );
+    }
+
+    /// テーマの指定をウィンドウのテーマにし、システムは OS に任せること
+    #[test]
+    fn window_theme_follows_setting() {
+        assert_eq!(window_theme(ThemeMode::Dark), Some(Theme::Dark));
+        assert_eq!(window_theme(ThemeMode::Light), Some(Theme::Light));
+        assert_eq!(window_theme(ThemeMode::System), None);
+    }
+
+    /// 読み込み前の背景色を設定のテーマで決め、システムのときだけ OS に合わせること
+    #[test]
+    fn background_color_follows_theme() {
+        assert_eq!(background_color(ThemeMode::Dark, false), DARK_BACKGROUND);
+        assert_eq!(background_color(ThemeMode::Light, true), LIGHT_BACKGROUND);
+        assert_eq!(background_color(ThemeMode::System, true), DARK_BACKGROUND);
+        assert_eq!(background_color(ThemeMode::System, false), LIGHT_BACKGROUND);
+    }
+
+    // ======================================================================
+    // ドラッグ & ドロップ
+    // ======================================================================
+    /// ドラッグの出入りで重ね表示を切り替え、ドロップしたパスを返すこと
+    #[test]
+    fn drag_drop_updates_hover_and_returns_dropped_paths() {
+        let paths = vec![PathBuf::from("a.png"), PathBuf::from("b.png")];
+        let enter = DragDropEvent::Enter {
+            paths: paths.clone(),
+            position: (0, 0),
+        };
+        assert_eq!(apply_drag_drop(false, enter), (true, None));
+        assert_eq!(apply_drag_drop(true, DragDropEvent::Leave), (false, None));
+
+        // 重ねている間の移動は状態を変えない
+        let over = DragDropEvent::Over { position: (5, 5) };
+        assert_eq!(apply_drag_drop(true, over), (true, None));
+        let over = DragDropEvent::Over { position: (5, 5) };
+        assert_eq!(apply_drag_drop(false, over), (false, None));
+
+        // ドロップで重ね表示を解除し、パスを渡す
+        let drop = DragDropEvent::Drop {
+            paths: paths.clone(),
+            position: (0, 0),
+        };
+        assert_eq!(apply_drag_drop(true, drop), (false, Some(paths)));
+    }
+
+    // ======================================================================
+    // 閉じる・待ち方・保存
+    // ======================================================================
+    /// 一括トリミング中で中止を承諾していないときだけ閉じる前に確認すること
+    #[test]
+    fn close_is_confirmed_only_while_batch_runs_unconfirmed() {
+        assert!(needs_close_confirm(true, CloseConfirm::None));
+        assert!(needs_close_confirm(true, CloseConfirm::Asking));
+        assert!(!needs_close_confirm(true, CloseConfirm::Confirmed));
+        assert!(!needs_close_confirm(false, CloseConfirm::None));
+        assert!(!needs_close_confirm(false, CloseConfirm::Asking));
+    }
+
+    /// デバウンスの期限に応じて待ち方を切り替えること
+    #[test]
+    fn control_flow_depends_on_debounce_deadline() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(100);
+        assert_eq!(next_control_flow(None, now), ControlFlow::Wait);
+        assert_eq!(
+            next_control_flow(Some(later), now),
+            ControlFlow::WaitUntil(later)
+        );
+        // 期限に達したら待たずに再計算を始める
+        assert_eq!(next_control_flow(Some(now), now), ControlFlow::Poll);
+        assert_eq!(next_control_flow(Some(now), later), ControlFlow::Poll);
+    }
+
+    /// 起動直後は書かずに覚え、変更があったときだけ書くこと
+    #[test]
+    fn settings_are_written_only_when_changed() {
+        // 初回は読み込んだ内容と同じなので書かない
+        assert_eq!(
+            settings_save_action(None, "{}", false),
+            SaveAction::Remember
+        );
+        assert_eq!(
+            settings_save_action(Some("{}"), "{}", false),
+            SaveAction::Skip
+        );
+        assert_eq!(
+            settings_save_action(Some("{}"), r#"{"a":1}"#, false),
+            SaveAction::Write
+        );
+    }
+
+    /// 終了時は変わっていなくても設定を書くこと
+    #[test]
+    fn settings_are_always_written_on_exit() {
+        assert_eq!(settings_save_action(None, "{}", true), SaveAction::Write);
+        assert_eq!(
+            settings_save_action(Some("{}"), "{}", true),
+            SaveAction::Write
+        );
+    }
+
+    // ======================================================================
+    // ウィンドウ位置の境界
+    // ======================================================================
+    /// ウィンドウが小さい場合は必要な幅をウィンドウの幅までに緩めること
+    #[test]
+    fn narrow_window_needs_only_its_own_width() {
+        let g = WindowGeometry {
+            width: 80,
+            ..geometry(100, 100)
+        };
+        assert!(title_bar_visible(&g, MONITOR));
+    }
+
+    /// 重なりが必要量ちょうどなら復元し、1 px 足りなければ復元しないこと
+    #[test]
+    fn title_bar_overlap_threshold_is_inclusive() {
+        let exact_x = 1920 - i32::try_from(MIN_VISIBLE_TITLE_WIDTH).expect("i32");
+        assert!(title_bar_visible(&geometry(exact_x, 100), MONITOR));
+        assert!(!title_bar_visible(&geometry(exact_x + 1, 100), MONITOR));
+        let exact_y = 1080 - i32::try_from(MIN_VISIBLE_TITLE_HEIGHT).expect("i32");
+        assert!(title_bar_visible(&geometry(100, exact_y), MONITOR));
+        assert!(!title_bar_visible(&geometry(100, exact_y + 1), MONITOR));
+    }
+
+    /// モニターが原点以外にあっても判定できること
+    #[test]
+    fn secondary_monitor_with_offset_is_supported() {
+        let second = (1920, 0, 1920, 1080);
+        assert!(title_bar_visible(&geometry(2000, 100), second));
+        assert!(!title_bar_visible(&geometry(100, 100), second));
     }
 }

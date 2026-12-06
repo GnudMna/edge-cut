@@ -330,6 +330,43 @@ fn batch_overwrite_keeps_outputs_of_same_run_apart() {
     assert!(out.join("same_trimmed_3.png").is_file());
 }
 
+/// 上書き設定が有効でも、出力名が入力ファイルと一致する場合は連番にして入力を上書きしないこと
+///
+/// 大文字小文字だけが異なる名前も同じファイルとして扱う
+#[test]
+fn batch_overwrite_never_replaces_input_files() {
+    let ws = TempDir::new();
+    // 入力と同じフォルダへ出力し、連番の候補 `a_trimmed_2.png` も入力にする
+    let inputs = [
+        ws.path("a.png"),
+        ws.path("A_Trimmed.png"),
+        ws.path("a_trimmed_2.png"),
+    ];
+    for p in &inputs {
+        write_bordered_png(p);
+    }
+    let before: Vec<Vec<u8>> = inputs.iter().map(|p| fs::read(p).expect("read")).collect();
+
+    let params = BatchTrimParams {
+        save_options: SaveOptions {
+            overwrite: true,
+            ..SaveOptions::default()
+        },
+        ..default_params()
+    };
+    let cancel = AtomicBool::new(false);
+    let out = ws.path("");
+    let result = run_batch_trim_with_workers(&inputs, &out, params, &cancel, |_, _| {}, 3);
+
+    assert_eq!(result.saved, 3);
+    assert_eq!(result.renamed, 1);
+    // 入力は内容が変わらない
+    for (p, bytes) in inputs.iter().zip(&before) {
+        assert_eq!(&fs::read(p).expect("read"), bytes, "{}", p.display());
+    }
+    assert!(ws.path("a_trimmed_3.png").is_file());
+}
+
 /// キャンセル後は未処理ファイルを処理しないこと
 ///
 /// 完了時点で着手済みのファイルを確定させるため、並列数 1 で検証する

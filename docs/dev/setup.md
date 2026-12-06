@@ -10,7 +10,7 @@
 | :--- | :--- |
 | ビルド | [Rust ツールチェーン](https://rustup.rs/) 1.100 (`rust-toolchain.toml` で固定し、rustup が自動で導入する)、Visual Studio Build Tools など MSVC ツールチェーン (C++ ワークロード)、[Node.js](https://nodejs.org/) と [pnpm](https://pnpm.io/) (UI のビルド) |
 | 実行 | Microsoft Edge WebView2 ランタイム (Windows 11 は標準で導入済み) |
-| 品質チェック | [cargo-deny](https://github.com/EmbarkStudios/cargo-deny) |
+| 品質チェック | [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)、Node.js 22.22.2 以上の 22 系・24.15.0 以上の 24 系・26 以上のいずれか (UI のテストで使う jsdom の要件) |
 | 配布パッケージ作成 | MSI・ポータブル版の共通: [cargo-about](https://github.com/EmbarkStudios/cargo-about)、[mdBook](https://rust-lang.github.io/mdBook/) ([利用者向けドキュメントの同梱](#利用者向けドキュメントの同梱) の固定版)。MSI のみ: [cargo-wix](https://github.com/volks73/cargo-wix)、[WiX Toolset v3.14.1](https://github.com/wixtoolset/wix3/releases) 以上 |
 
 `cargo build` だけなら `cargo-deny`・配布パッケージ作成用のツールは不要だが、Node.js と pnpm は必要 (UI のビルドを `build.rs` が行うため)。mdBook は固定版が必要で、未導入や版違いのときはパッケージ作成スクリプトが導入コマンドを表示して止まる。

@@ -1,6 +1,6 @@
 // 設定パネル (トリミング結果・トリミング・背景色・詳細設定・出力)
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 import { send } from "../bridge";
 import {
@@ -15,6 +15,18 @@ import {
   rgbHex,
   trimDetailSummary,
 } from "../lib/format";
+import {
+  DEFAULT_PANEL_WIDTH,
+  SIDE_KEYS,
+  type SideKey,
+  changeTone,
+  findAspectPreset,
+  marginPatch,
+  panelWidthFromDrag,
+  qualityControls,
+  toggleSidePatch,
+  withChannel,
+} from "../lib/inspector";
 import type { Prefs, Rgba, Sides, Snapshot, TrimPatch } from "../types";
 import { Button, NumberField, Section, Segmented, Slider, Switch } from "./controls";
 import { Icon } from "./Icon";
@@ -22,8 +34,9 @@ import { Popover } from "./overlays";
 
 const setTrim = (patch: TrimPatch, live = false) => send({ type: "setTrim", patch, live });
 
+const CHIP_TONE_CLASS = { good: "chip-good", warn: "chip-warn", neutral: "" } as const;
+
 const SIDE_NAMES: Record<keyof Sides<unknown>, string> = { top: "上", right: "右", bottom: "下", left: "左" };
-const SIDE_KEYS = ["top", "right", "bottom", "left"] as const;
 
 export function Inspector({ s }: { s: Snapshot }) {
   const p = s.prefs;
@@ -87,7 +100,7 @@ function PanelResizer({ s }: { s: Snapshot }) {
       }}
       onPointerMove={(e) => {
         if (!start.current) return;
-        const w = Math.round(Math.min(max, Math.max(min, start.current.w + start.current.x - e.clientX)));
+        const w = panelWidthFromDrag(start.current.w, start.current.x, e.clientX, [min, max]);
         setDraft(w);
         const aside = e.currentTarget.parentElement;
         if (aside) aside.style.width = `${w}px`;
@@ -97,7 +110,7 @@ function PanelResizer({ s }: { s: Snapshot }) {
         start.current = null;
         setDraft(null);
       }}
-      onDoubleClick={() => send({ type: "setPanel", width: 340 })}
+      onDoubleClick={() => send({ type: "setPanel", width: DEFAULT_PANEL_WIDTH })}
     />
   );
 }
@@ -140,7 +153,7 @@ function ResultCard({ s }: { s: Snapshot }) {
           </div>
           <div className="result-meta">
             {change !== null && (
-              <span className={`chip ${change < 0 ? "chip-good" : change > 0 ? "chip-warn" : ""}`} title="元画像に対する面積の増減">
+              <span className={`chip ${CHIP_TONE_CLASS[changeTone(change)]}`} title="元画像に対する面積の増減">
                 面積 {formatChange(change)}
               </span>
             )}
@@ -206,14 +219,14 @@ function MarginControls({ s }: { s: Snapshot }) {
     );
   }
 
-  const field = (side: (typeof SIDE_KEYS)[number]) => (
+  const field = (side: SideKey) => (
     <NumberField
       value={p.margins[side]}
       min={min}
       max={max}
       label={`${SIDE_NAMES[side]}の余白`}
       disabled={!p.sides[side]}
-      onCommit={(v) => setTrim({ margins: { ...p.margins, [side]: v } })}
+      onCommit={(v) => setTrim(marginPatch(p.margins, side, v))}
     />
   );
 
@@ -285,19 +298,27 @@ function BackgroundControls({ s }: { s: Snapshot }) {
   );
 }
 
-/** 背景色の直接編集。続けて値を変えている間は送らず、止まってからまとめて送る */
+/** 背景色の直接編集。続けて値を変えている間は送らず、止まるか編集欄を閉じたときにまとめて送る */
 function ColorEditor({ color }: { color: Rgba }) {
   const [draft, setDraft] = useState<Rgba>(color);
   const [hex, setHex] = useState(rgbHex(color));
   const timer = useRef<number | undefined>(undefined);
+  const pending = useRef<Rgba | null>(null);
+
+  const flush = useCallback(() => {
+    window.clearTimeout(timer.current);
+    if (pending.current) send({ type: "setBackground", rgba: pending.current });
+    pending.current = null;
+  }, []);
 
   const update = (next: Rgba) => {
     setDraft(next);
     setHex(rgbHex(next));
+    pending.current = next;
     window.clearTimeout(timer.current);
-    timer.current = window.setTimeout(() => send({ type: "setBackground", rgba: next }), 150);
+    timer.current = window.setTimeout(flush, 150);
   };
-  useEffect(() => () => window.clearTimeout(timer.current), []);
+  useEffect(() => flush, [flush]);
 
   return (
     <div className="color-editor">
@@ -334,9 +355,7 @@ function ColorEditor({ color }: { color: Rgba }) {
               width={52}
               label={name}
               onCommit={(v) => {
-                const next = [...draft] as Rgba;
-                next[i] = v;
-                update(next);
+                update(withChannel(draft, i, v));
               }}
             />
           </label>
@@ -350,7 +369,7 @@ function ColorEditor({ color }: { color: Rgba }) {
 // 詳細設定
 // ======================================================================
 function SideControls({ p }: { p: Prefs }) {
-  const toggle = (side: (typeof SIDE_KEYS)[number]) => setTrim({ sides: { ...p.sides, [side]: !p.sides[side] } });
+  const toggle = (side: SideKey) => setTrim(toggleSidePatch(p.sides, side));
   return (
     <div className="field">
       <div className="field-head">
@@ -386,7 +405,7 @@ function SideControls({ p }: { p: Prefs }) {
 function AspectControls({ s }: { s: Snapshot }) {
   const p = s.prefs;
   const [min, max] = s.limits.aspectPart;
-  const preset = ASPECT_PRESETS.find(([w, h]) => w === p.aspectW && h === p.aspectH);
+  const preset = findAspectPreset(p.aspectW, p.aspectH);
   return (
     <div className="field">
       <Switch
@@ -439,8 +458,7 @@ function AspectControls({ s }: { s: Snapshot }) {
 // ======================================================================
 function OutputControls({ s }: { s: Snapshot }) {
   const p = s.prefs;
-  const showJpeg = p.outputFormat === "Jpeg" || p.outputFormat === "Original";
-  const showWebp = p.outputFormat === "Webp" || p.outputFormat === "Original";
+  const { jpeg: showJpeg, webp: showWebp } = qualityControls(p.outputFormat);
   return (
     <>
       <div className="field">

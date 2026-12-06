@@ -16,6 +16,7 @@ import {
   paneToContent,
   zoomAt,
 } from "../lib/viewport";
+import { canPanContent, contentBounds, insideImage, previewPixel, toRgba } from "../lib/pane";
 import type { Rect, Rgba, TrimView } from "../types";
 import { Icon } from "./Icon";
 
@@ -37,19 +38,6 @@ export interface PaneProps {
   picking: boolean;
   onPick?: (x: number, y: number) => void;
   label?: string;
-}
-
-/** 表示する範囲 (元画像の座標) */
-function contentBounds(kind: PaneProps["kind"], width: number, height: number, trim: TrimView | null): Rect {
-  const image: Rect = { x: 0, y: 0, w: width, h: height };
-  if (!trim) return image;
-  if (kind === "result") return trim.rect;
-  // 範囲外へ広げた余白も見えるよう、元画像とトリミング範囲を合わせた範囲を表示する
-  const x0 = Math.min(0, trim.rect.x);
-  const y0 = Math.min(0, trim.rect.y);
-  const x1 = Math.max(width, trim.rect.x + trim.rect.w);
-  const y1 = Math.max(height, trim.rect.y + trim.rect.h);
-  return { x: x0, y: y0, w: x1 - x0, h: y1 - y0 };
 }
 
 /** 市松模様のパターンを作る (配色はテーマに合わせて CSS 変数から取る) */
@@ -83,7 +71,7 @@ export function Pane({ kind, bitmap, width, height, trim, view, onViewChange, pi
     [bounds.w, bounds.h, size.w, size.h, size.dpr],
   );
   const zoom = effectiveZoom(view, frame);
-  const canPan = (bounds.w * zoom) / size.dpr > size.w + 0.5 || (bounds.h * zoom) / size.dpr > size.h + 0.5;
+  const canPan = canPanContent(bounds, zoom, size);
 
   // ペインの大きさを追う (表示スケールの変更でも大きさの通知が届く)
   useLayoutEffect(() => {
@@ -235,9 +223,9 @@ export function Pane({ kind, bitmap, width, height, trim, view, onViewChange, pi
 
   const sample = (ix: number, iy: number): Rgba | null => {
     const ctx = sampler.current;
-    if (!ctx || !bitmap || ix < 0 || iy < 0 || ix >= width || iy >= height) return null;
-    const d = ctx.getImageData(Math.floor((ix * bitmap.width) / width), Math.floor((iy * bitmap.height) / height), 1, 1).data;
-    return [d[0] ?? 0, d[1] ?? 0, d[2] ?? 0, d[3] ?? 0];
+    if (!ctx || !bitmap || !insideImage(ix, iy, width, height)) return null;
+    const [px, py] = previewPixel(ix, iy, { width, height }, bitmap);
+    return toRgba(ctx.getImageData(px, py, 1, 1).data);
   };
 
   const setZoom = (next: number) => onViewChange(zoomAt(view, frame, next, 0, 0));
@@ -284,7 +272,7 @@ export function Pane({ kind, bitmap, width, height, trim, view, onViewChange, pi
         setDragging(false);
         if (!d || d.moved || !pickable || e.button !== 0) return;
         const p = toImage(e.clientX, e.clientY);
-        if (p && p.ix >= 0 && p.iy >= 0 && p.ix < width && p.iy < height) onPick?.(p.ix, p.iy);
+        if (p && insideImage(p.ix, p.iy, width, height)) onPick?.(p.ix, p.iy);
       }}
       onPointerLeave={() => setHover(null)}
       onDoubleClick={() => onViewChange(view.zoom === null ? zoomAt(view, frame, 1, 0, 0) : { zoom: null, offsetX: 0, offsetY: 0 })}
