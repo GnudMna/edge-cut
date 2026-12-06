@@ -4,10 +4,11 @@
 
 `scripts/windows/check.ps1` で UI (TypeScript) の型検査・静的解析・テスト・ライセンス・脆弱性監査と、fmt / clippy / doc / 許可リスト同期 / deny / test / doctest を一括実行する。変更後はこれが通ることを確認する。cargo のコマンドは `--locked` 付きで実行し、`Cargo.lock` の更新漏れもエラーにする。
 
-個別に実行する場合:
+個別に実行する場合 (`check.ps1` は整形を `--check` で検査だけ行い、ファイルを書き換えない。失敗したら `cargo fmt --all` で整形する):
 
 ```bash
-cargo fmt --all                           # 整形
+cargo fmt --all --check                   # 整形の検査 (check.ps1・pre-commit フックと同じ)
+cargo fmt --all                           # 整形 (ファイルを書き換える)
 cargo clippy --all-targets -- -D warnings # 静的解析 (警告はエラー扱い)
 cargo deny check                          # 依存の脆弱性・ライセンス監査
 RUSTDOCFLAGS="-D warnings" cargo doc --no-deps --document-private-items # rustdoc のリンク切れ検出
@@ -25,9 +26,9 @@ pnpm --dir ui audit --prod                # UI に同梱する npm パッケー�
 | スクリプト | 説明 |
 | :--- | :--- |
 | `windows/check.ps1` | 一括チェック (UI の型検査・静的解析・テスト・ライセンス・監査 / fmt / clippy / doc / 許可リスト同期 / deny / test / doctest) |
-| `windows/test.ps1` | テスト実行 |
-| `windows/clippy.ps1` | Clippy による静的解析 |
-| `windows/format.ps1` | コードフォーマット |
+| `windows/test.ps1` | Rust のテスト (`cargo test --all-targets` と doctest)。UI のテストは含まない |
+| `windows/clippy.ps1` | Clippy による静的解析 (`--all-targets`、警告はエラー扱い) |
+| `windows/format.ps1` | `cargo fmt` で整形する (検査だけなら `cargo fmt --check`) |
 | `windows/install-hooks.ps1` | Git フック (`scripts/git/hooks/`) を有効にする (`core.hooksPath` を設定) |
 | `windows/check-pre-commit.ps1` | pre-commit フックから呼ばれる軽量チェック (`cargo fmt --check`) |
 | `windows/uninstall-hooks.ps1` | `install-hooks.ps1` で有効にした Git フックを無効にする |
@@ -60,6 +61,8 @@ pnpm --dir ui audit --prod                # UI に同梱する npm パッケー�
 | `EDGE_CUT_SKIP_HOOK=1` | 両フックをスキップ |
 
 `core.hooksPath` はローカル Git 設定 (`git config core.hooksPath`) に保存される。フック本体は `scripts/git/hooks/` に置き、バージョン管理する。フックは push するコミットではなく作業ツリーの内容を検査する。
+
+### 静的解析と整形の設定
 
 - `clippy::pedantic` を warn で有効化し、`unsafe_code` は deny (理由付きの `#[expect(unsafe_code, reason = ...)]` で許可するのは `src/app/single_instance.rs` の `win32` モジュールだけ)。`clippy::undocumented_unsafe_blocks` も warn で有効化し、`unsafe` ブロックには `// SAFETY:` コメントを必須とする。`clippy::unwrap_used` / `clippy::expect_used` も warn で有効化し、本体コードでは `unwrap` / `expect` を使わない (テストは `clippy.toml` で対象外。`build.rs` は理由付きの `#![expect]` で許可)
 - rustfmt の `max_width` は 100
