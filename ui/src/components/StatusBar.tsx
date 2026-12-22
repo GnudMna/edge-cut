@@ -1,4 +1,4 @@
-// ステータスバー (処理状況・一括トリミングの進捗・エラー・背景色の手動指定)
+// ステータスバー (処理状況・一括トリミングの進捗・エラー・設定の保存失敗・背景色の手動指定)
 
 import { send } from "../bridge";
 import { cssColor } from "../lib/format";
@@ -36,6 +36,14 @@ export function StatusBar({ s }: { s: Snapshot }) {
           <Icon name="alert" size={13} />
           エラー {errors} 件
         </button>
+      )}
+
+      {/* 次の起動で変更が失われるため、保存できない間は常に表示する */}
+      {s.settingsSaveError && (
+        <span className="status-chip status-error" title={s.settingsSaveError}>
+          <Icon name="alert" size={13} />
+          設定を保存できません
+        </span>
       )}
 
       {/* 手動指定の解除忘れを防ぐため、指定中は常に表示する */}

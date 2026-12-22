@@ -91,6 +91,8 @@ pub struct App {
     pub(super) prefs: Settings,
     /// ステータスバーに表示するメッセージ
     pub(super) status: String,
+    /// 直近の設定の保存に失敗した理由。成功すると `None`
+    pub(super) settings_save_error: Option<String>,
     /// クリップボード操作用ワーカー。初回使用時に遅延起動する
     pub(super) clipboard: Option<ClipboardWorkerHandle>,
     /// 画像読み込み用ワーカー。初回使用時に遅延起動する
@@ -129,6 +131,7 @@ impl App {
             background: BackgroundState::default(),
             prefs: s,
             status: "「画像を開く」で画像を選択してください".into(),
+            settings_save_error: None,
             clipboard: None,
             loader: None,
             batch,
@@ -146,6 +149,27 @@ impl App {
     /// * `Settings` - ファイルへ書き出す設定
     pub(super) fn settings_to_save(&self) -> Settings {
         self.prefs.clone().normalize()
+    }
+
+    /// 設定の保存結果を反映する
+    ///
+    /// 失敗の理由はステータスにも表示する。失敗が続く間は、ほかのメッセージを上書きしないよう
+    /// ステータスは変えない。失敗の理由が表示されたままなら、新しい理由や成功の文へ置き換える
+    ///
+    /// # Arguments
+    /// * `result` - 保存の成否 (失敗時は利用者へ知らせる文)
+    pub(super) fn apply_settings_save_result(&mut self, result: Result<(), String>) {
+        let error = result.err();
+        match (&self.settings_save_error, &error) {
+            (previous, Some(message)) if previous.as_ref().is_none_or(|p| *p == self.status) => {
+                self.status.clone_from(message);
+            }
+            (Some(previous), None) if *previous == self.status => {
+                self.status = "設定を保存した".into();
+            }
+            _ => {}
+        }
+        self.settings_save_error = error;
     }
 }
 

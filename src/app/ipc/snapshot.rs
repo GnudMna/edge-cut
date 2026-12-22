@@ -24,6 +24,8 @@ use crate::trim::{AspectFit, Margins, TrimInfo, TrimSides};
 pub(in crate::app) struct Snapshot {
     /// ステータスバーのメッセージ
     pub status: String,
+    /// 直近の設定の保存に失敗した理由。成功していれば `None`
+    pub settings_save_error: Option<String>,
     /// アプリのバージョン
     pub version: &'static str,
     /// 設定
@@ -303,6 +305,7 @@ impl App {
         let p = &self.prefs;
         Snapshot {
             status: self.status.clone(),
+            settings_save_error: self.settings_save_error.clone(),
             version: env!("CARGO_PKG_VERSION"),
             prefs: PrefsView {
                 tolerance: p.tolerance,

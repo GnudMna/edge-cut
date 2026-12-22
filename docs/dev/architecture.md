@@ -67,7 +67,7 @@ Rust 2024 edition のデスクトップ GUI アプリ。ウィンドウは `tao`
 | `protocol` | カスタムプロトコル `edgecut://` (`WebView2` では `http://edgecut.localhost/`)。ビルド時に埋め込んだ UI のファイルと、プレビュー画像の RGBA を返す |
 | `waker` | ワーカースレッドからイベントループを起こす通知 (テストでは何もしない `Waker::noop` を使う) |
 | `single_instance` | 多重起動の防止 (`%TEMP%` のロックファイルを排他ロックして、本体を利用者ごとに 1 つに限り、2 つ目の起動では既存のウィンドウを前面に出す。`unsafe` を使う唯一のモジュール) |
-| `settings_store` | 設定ファイル (`%APPDATA%\EdgeCut\settings.json`。ポータブル版は `<実行フォルダ>\data\settings.json`) の読み書き。書き込みは専用の保存スレッド (`SettingsSaver`) で行う |
+| `settings_store` | 設定ファイル (`%APPDATA%\EdgeCut\settings.json`。ポータブル版は `<実行フォルダ>\data\settings.json`) の読み書き。書き込みは専用の保存スレッド (`SettingsSaver`) で行い、結果をイベントループへ返す。失敗した保存は `event_loop` が一定間隔でやり直す |
 | `bundled` | 配布物に同梱した文書 (利用者向けドキュメント・LICENSE・THIRD_PARTY_NOTICES) の探索と、Windows の既定のアプリでの起動。同梱先は実行ファイルの位置から MSI の配布レイアウトに従って求める |
 | `actions/` | 操作。`dialog` / `load` / `io_result` / `trim` / `save` / `clipboard` / `batch` / `drop` / `app_update` に責務ごとに分割 (`test_helpers` はテスト用の `App` の組み立て) |
 | `trim_worker` / `clipboard_worker` / `load_worker` | プレビュー用・コピーと貼り付け用・画像読み込み用の常駐ワーカースレッド。`clipboard_worker` はコピー時に ICC プロファイルから sRGB へ変換する (クリップボードはプロファイルを運べないため) |

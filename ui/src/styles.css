@@ -1675,6 +1675,11 @@ kbd {
   font-size: 12px;
 }
 
+/* 押せない表示はポインターにしない */
+span.status-chip {
+  cursor: default;
+}
+
 .status-error {
   background: var(--danger-soft);
   color: var(--danger);

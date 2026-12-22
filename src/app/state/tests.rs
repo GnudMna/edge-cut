@@ -179,3 +179,30 @@ fn shutdown_shares_one_deadline_across_stuck_threads() {
     // 解放してスレッドを終わらせる
     drop(tx);
 }
+
+/// 保存の失敗は最初だけステータスに表示し、成功で解除すること
+#[test]
+fn settings_save_result_updates_status_once() {
+    let mut app = App::default();
+    app.apply_settings_save_result(Err("失敗 1".into()));
+    assert_eq!(app.status, "失敗 1");
+    // 失敗の理由が表示されたままなら、新しい理由へ置き換える
+    app.apply_settings_save_result(Err("失敗 1b".into()));
+    assert_eq!(app.status, "失敗 1b");
+
+    // 失敗が続く間はほかのメッセージを上書きせず、理由だけを更新する
+    app.status = "保存完了".into();
+    app.apply_settings_save_result(Err("失敗 2".into()));
+    assert_eq!(app.status, "保存完了");
+    assert_eq!(app.settings_save_error.as_deref(), Some("失敗 2"));
+
+    // 成功で解除し、ほかのメッセージは残す
+    app.apply_settings_save_result(Ok(()));
+    assert!(app.settings_save_error.is_none());
+    assert_eq!(app.status, "保存完了");
+
+    // 失敗の理由が表示されたままなら置き換える
+    app.apply_settings_save_result(Err("失敗 3".into()));
+    app.apply_settings_save_result(Ok(()));
+    assert_eq!(app.status, "設定を保存した");
+}

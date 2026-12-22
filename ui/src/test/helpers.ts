@@ -24,6 +24,7 @@ export const IMAGE: ImageView = {
 export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
   return {
     status: "準備完了",
+    settingsSaveError: null,
     version: "1.0.0",
     prefs: {
       tolerance: 10,

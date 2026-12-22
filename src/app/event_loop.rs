@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use tao::dpi::{LogicalSize, PhysicalPosition, PhysicalSize};
 use tao::event::{Event, StartCause, WindowEvent};
@@ -22,7 +22,7 @@ use super::ipc::{
     BundledView, Command, Effect, ResizeEdge, WindowAction, WindowView, parse_command,
 };
 use super::protocol::{self, PreviewSlot};
-use super::settings_store::{SettingsSaver, SettingsStore};
+use super::settings_store::{LoadedSettings, SettingsSaver, SettingsStore};
 use super::single_instance;
 use super::state::{App, CloseConfirm, Settings, ThemeMode, WindowGeometry};
 use super::waker::Waker;
@@ -36,6 +36,9 @@ const DARK_BACKGROUND: (u8, u8, u8, u8) = (0x16, 0x17, 0x1a, 0xff);
 
 /// ライトテーマの背景色 (UI の `--bg-app` と揃える)
 const LIGHT_BACKGROUND: (u8, u8, u8, u8) = (0xf3, 0xf4, 0xf6, 0xff);
+
+/// 設定の保存に失敗してから、保存し直すまでの間隔
+const SAVE_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 // ======================================================================
 // イベント
@@ -60,9 +63,13 @@ enum UserEvent {
 /// * `Result<(), Box<dyn std::error::Error>>` - 正常終了、または初期化エラー
 pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let store = SettingsStore::locate();
-    let (prefs, load_notice) = store
+    let LoadedSettings {
+        settings: prefs,
+        notice: load_notice,
+        save_error,
+    } = store
         .as_ref()
-        .map_or_else(|| (Settings::default(), None), SettingsStore::load);
+        .map_or_else(LoadedSettings::default, SettingsStore::load);
 
     let mut event_loop = EventLoopBuilder::<UserEvent>::with_user_event().build();
     let proxy = event_loop.create_proxy();
@@ -74,6 +81,13 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let mut app = App::new(prefs, waker);
+    let save_retry_at = save_error
+        .as_ref()
+        .map(|_| Instant::now() + SAVE_RETRY_INTERVAL);
+    if let Some(error) = save_error {
+        app.apply_settings_save_result(Err(error));
+    }
+    // 保存の失敗は警告の表示で伝わるため、ステータスは通知文を優先する
     if let Some(notice) = load_notice {
         app.status = notice;
     }
@@ -89,8 +103,10 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     let mut web_context = WebContext::new(webview_data_dir());
     let webview = build_webview(&window, &mut web_context, &preview, &proxy, &app.prefs)?;
 
-    let saver =
-        store.map(|store| SettingsSaver::spawn(store, Arc::clone(&app.batch.shutdown_deadline)));
+    let saver = store.map(|store| {
+        let deadline = Arc::clone(&app.batch.shutdown_deadline);
+        SettingsSaver::spawn(store, deadline, app.waker.clone())
+    });
 
     let mut state = LoopState {
         app,
@@ -104,6 +120,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         live_edit: false,
         last_sent: String::new(),
         last_saved: None,
+        save_retry_at,
         geometry: restored,
     };
     state.remember_geometry();
@@ -290,13 +307,18 @@ fn needs_close_confirm(batch_running: bool, close_confirm: CloseConfirm) -> bool
     batch_running && close_confirm != CloseConfirm::Confirmed
 }
 
+/// 2 つの期限のうち早い方を返す (どちらも無ければ `None`)
+fn earliest(a: Option<Instant>, b: Option<Instant>) -> Option<Instant> {
+    a.into_iter().chain(b).min()
+}
+
 /// 次のイベントまでの待ち方を決める
 ///
 /// # Arguments
-/// * `debounce_until` - デバウンス中の再計算を始める期限
+/// * `deadline` - 次に処理を始める期限
 /// * `now` - 現在時刻
-fn next_control_flow(debounce_until: Option<Instant>, now: Instant) -> ControlFlow {
-    match debounce_until {
+fn next_control_flow(deadline: Option<Instant>, now: Instant) -> ControlFlow {
+    match deadline {
         Some(until) if until > now => ControlFlow::WaitUntil(until),
         Some(_) => ControlFlow::Poll,
         None => ControlFlow::Wait,
@@ -422,6 +444,8 @@ struct LoopState {
     last_sent: String,
     /// 直近に保存した設定 (JSON)
     last_saved: Option<String>,
+    /// 失敗した設定の保存をやり直す時刻
+    save_retry_at: Option<Instant>,
     /// 終了時に保存する位置と大きさ (最大化中も、位置と大きさは元のサイズのものを持つ)
     geometry: Option<WindowGeometry>,
 }
@@ -546,6 +570,12 @@ impl LoopState {
         app.poll_io();
         app.poll_trim_work();
         app.poll_update();
+        if let Some(result) = self.saver.as_ref().and_then(SettingsSaver::poll) {
+            self.save_retry_at = result
+                .is_err()
+                .then(|| Instant::now() + SAVE_RETRY_INTERVAL);
+            app.apply_settings_save_result(result);
+        }
         if app.close_requested {
             app.close_requested = false;
             self.request_close(control_flow);
@@ -560,8 +590,15 @@ impl LoopState {
             self.save_settings(false);
         }
 
-        // デバウンス中の再計算は期限で起きて開始する
-        *control_flow = next_control_flow(self.app.trim_worker.debounce_until, Instant::now());
+        // 内容が変わらなくても書き、失敗の原因が無くなれば警告が消えるようにする
+        if self.save_retry_at.is_some_and(|at| at <= Instant::now()) {
+            self.save_retry_at = None;
+            self.save_settings(true);
+        }
+
+        // デバウンス中の再計算と保存のやり直しは期限で起きて開始する
+        let deadline = earliest(self.app.trim_worker.debounce_until, self.save_retry_at);
+        *control_flow = next_control_flow(deadline, Instant::now());
     }
 
     /// カスタムプロトコルが返すプレビュー画像を最新にする
@@ -764,9 +801,9 @@ mod tests {
         assert!(!needs_close_confirm(false, CloseConfirm::Asking));
     }
 
-    /// デバウンスの期限に応じて待ち方を切り替えること
+    /// 期限に応じて待ち方を切り替えること
     #[test]
-    fn control_flow_depends_on_debounce_deadline() {
+    fn control_flow_depends_on_deadline() {
         let now = Instant::now();
         let later = now + Duration::from_millis(100);
         assert_eq!(next_control_flow(None, now), ControlFlow::Wait);
@@ -777,6 +814,18 @@ mod tests {
         // 期限に達したら待たずに再計算を始める
         assert_eq!(next_control_flow(Some(now), now), ControlFlow::Poll);
         assert_eq!(next_control_flow(Some(now), later), ControlFlow::Poll);
+    }
+
+    /// 期限が複数ある場合は早い方を使うこと
+    #[test]
+    fn earliest_deadline_is_chosen() {
+        let now = Instant::now();
+        let later = now + Duration::from_millis(100);
+        assert_eq!(earliest(Some(later), Some(now)), Some(now));
+        // 片方だけならその期限を使う
+        assert_eq!(earliest(None, Some(later)), Some(later));
+        assert_eq!(earliest(Some(later), None), Some(later));
+        assert_eq!(earliest(None, None), None);
     }
 
     /// 起動直後は書かずに覚え、変更があったときだけ書くこと

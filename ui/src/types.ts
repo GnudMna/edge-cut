@@ -81,6 +81,7 @@ export type UpdatePhase =
 
 export interface Snapshot {
   status: string;
+  settingsSaveError: string | null;
   version: string;
   prefs: Prefs;
   image: ImageView | null;
