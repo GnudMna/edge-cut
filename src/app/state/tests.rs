@@ -118,14 +118,14 @@ fn app_new_ignores_unknown_settings_fields() {
 // ======================================================================
 /// 設定ファイル (JSON) の内容から `App` を作る
 fn app_from_json(text: &str) -> App {
-    let prefs = parse_settings(text).expect("設定を読める");
+    let prefs = parse_settings(text).expect("設定を読める").0;
     App::new(prefs, Waker::noop())
 }
 
 /// `settings_to_save` で保存した設定をそのまま読み戻す
 fn save_and_load(app: &App) -> Settings {
     let json = serde_json::to_string(&app.settings_to_save()).expect("設定を書き出せる");
-    parse_settings(&json).expect("保存済みの設定")
+    parse_settings(&json).expect("保存済みの設定").0
 }
 
 /// 完了しないスレッドは上限で待つのをやめ、完了済みのスレッドは待てること
