@@ -77,7 +77,12 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(notice) = load_notice {
         app.status = notice;
     }
-    let window = build_window(&event_loop, &app.prefs)?;
+    // 前回終了時の位置と大きさは、いずれかのモニターに収まっているときだけ復元する
+    let restored = app
+        .prefs
+        .window
+        .filter(|g| fits_any_monitor(&event_loop, g));
+    let window = build_window(&event_loop, app.prefs.theme, restored)?;
     app.set_dialog_parent(&window);
 
     let preview = PreviewSlot::default();
@@ -99,7 +104,7 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         live_edit: false,
         last_sent: String::new(),
         last_saved: None,
-        restore_geometry: None,
+        geometry: restored,
     };
     state.remember_geometry();
 
@@ -122,18 +127,19 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
 
 /// 枠なしのウィンドウを作る
 ///
-/// 前回終了時の位置と大きさがいずれかのモニターに収まっていれば復元する。
 /// UI の読み込みが終わるまで表示しない (白い画面がちらつかないようにする)
 ///
 /// # Arguments
 /// * `event_loop` - イベントループ
-/// * `prefs` - 設定 (テーマ・前回の位置と大きさ)
+/// * `theme` - 設定のテーマ
+/// * `restored` - 復元する位置と大きさ (`None` は既定の大きさ)
 ///
 /// # Returns
 /// * `Result<Window, tao::error::OsError>` - 作ったウィンドウ
 fn build_window(
     event_loop: &EventLoop<UserEvent>,
-    prefs: &Settings,
+    theme: ThemeMode,
+    restored: Option<WindowGeometry>,
 ) -> Result<Window, tao::error::OsError> {
     let mut builder = WindowBuilder::new()
         .with_title(APP_NAME)
@@ -146,9 +152,9 @@ fn build_window(
         .with_decorations(false)
         .with_undecorated_shadow(true)
         .with_visible(false)
-        .with_theme(window_theme(prefs.theme))
+        .with_theme(window_theme(theme))
         .with_window_icon(icon::load_icon());
-    if let Some(geometry) = prefs.window.filter(|g| fits_any_monitor(event_loop, g)) {
+    if let Some(geometry) = restored {
         builder = builder
             .with_position(PhysicalPosition::new(geometry.x, geometry.y))
             .with_inner_size(PhysicalSize::new(geometry.width, geometry.height))
@@ -190,6 +196,35 @@ fn title_bar_visible(g: &WindowGeometry, monitor: (i32, i32, u32, u32)) -> bool 
     let bottom = (i64::from(g.y) + MIN_VISIBLE_TITLE_HEIGHT).min(i64::from(my) + i64::from(mh));
     right - left >= MIN_VISIBLE_TITLE_WIDTH.min(i64::from(g.width))
         && bottom - top >= MIN_VISIBLE_TITLE_HEIGHT
+}
+
+/// 終了時に保存するウィンドウの位置と大きさを、現在の状態で更新する
+///
+/// 最大化中は最大化したことだけを記録し、元の位置と大きさを保つ。最小化中は何も変えない
+/// (`tao` は最小化すると最大化のフラグを下ろすため、最小化する前の状態を使う)
+///
+/// # Arguments
+/// * `current` - これまでに記録した位置と大きさ
+/// * `observed` - 現在のウィンドウの位置と大きさ
+/// * `minimized` - 最小化しているか
+///
+/// # Returns
+/// * `Option<WindowGeometry>` - 更新後の位置と大きさ。元の大きさが分からない場合は `None`
+fn next_geometry(
+    current: Option<WindowGeometry>,
+    observed: WindowGeometry,
+    minimized: bool,
+) -> Option<WindowGeometry> {
+    if minimized {
+        current
+    } else if observed.maximized {
+        current.map(|g| WindowGeometry {
+            maximized: true,
+            ..g
+        })
+    } else {
+        Some(observed)
+    }
 }
 
 /// 画面の辺の指定を `tao` のリサイズ方向にする
@@ -387,8 +422,8 @@ struct LoopState {
     last_sent: String,
     /// 直近に保存した設定 (JSON)
     last_saved: Option<String>,
-    /// 最大化していないときの位置と大きさ (最大化したまま終了しても元の大きさを保存する)
-    restore_geometry: Option<WindowGeometry>,
+    /// 終了時に保存する位置と大きさ (最大化中も、位置と大きさは元のサイズのものを持つ)
+    geometry: Option<WindowGeometry>,
 }
 
 impl LoopState {
@@ -402,11 +437,10 @@ impl LoopState {
             Event::NewEvents(StartCause::Init) => *control_flow = ControlFlow::Wait,
             Event::UserEvent(UserEvent::Ipc(json)) => self.handle_ipc(&json, control_flow),
             Event::UserEvent(UserEvent::DragDrop(event)) => self.handle_drag_drop(event),
-            Event::WindowEvent { event, .. } => match event {
-                WindowEvent::CloseRequested => self.request_close(control_flow),
-                WindowEvent::Resized(_) | WindowEvent::Moved(_) => self.remember_geometry(),
-                _ => {}
-            },
+            Event::WindowEvent {
+                event: WindowEvent::CloseRequested,
+                ..
+            } => self.request_close(control_flow),
             Event::MainEventsCleared => self.tick(control_flow),
             _ => {}
         }
@@ -474,31 +508,29 @@ impl LoopState {
             return;
         }
         self.remember_geometry();
-        self.app.prefs.window = self.restore_geometry.map(|g| WindowGeometry {
-            maximized: self.window.is_maximized(),
-            ..g
-        });
+        self.app.prefs.window = self.geometry;
         self.window.set_visible(false);
         self.save_settings(true);
         *control_flow = ControlFlow::Exit;
     }
 
-    /// 最大化していないときの位置と大きさを記録する
+    /// ウィンドウの位置と大きさを記録する
+    ///
+    /// `Moved` の処理中には呼ばない。OS 側の操作 (Win+↑ など) で最大化すると、`tao` は最大化の
+    /// フラグを更新する前に `Moved` を送るため、最大化した寸法を元のサイズとして記録してしまう
     fn remember_geometry(&mut self) {
-        if self.window.is_maximized() || self.window.is_minimized() {
-            return;
-        }
         let Ok(pos) = self.window.outer_position() else {
             return;
         };
         let size = self.window.inner_size();
-        self.restore_geometry = Some(WindowGeometry {
+        let observed = WindowGeometry {
             x: pos.x,
             y: pos.y,
             width: size.width,
             height: size.height,
-            maximized: false,
-        });
+            maximized: self.window.is_maximized(),
+        };
+        self.geometry = next_geometry(self.geometry, observed, self.window.is_minimized());
     }
 
     /// ワーカーの結果を取り込み、画面状態を UI へ送る
@@ -508,6 +540,7 @@ impl LoopState {
         if *control_flow == ControlFlow::Exit {
             return;
         }
+        self.remember_geometry();
         let app = &mut self.app;
         app.poll_batch_result();
         app.poll_io();
@@ -804,5 +837,77 @@ mod tests {
         let second = (1920, 0, 1920, 1080);
         assert!(title_bar_visible(&geometry(2000, 100), second));
         assert!(!title_bar_visible(&geometry(100, 100), second));
+    }
+
+    // ======================================================================
+    // ウィンドウ位置の記録
+    // ======================================================================
+    /// 最大化したウィンドウの実寸 (枠の分だけモニターからはみ出す)
+    const MAXIMIZED: WindowGeometry = WindowGeometry {
+        x: -8,
+        y: -8,
+        width: 1936,
+        height: 1048,
+        maximized: true,
+    };
+
+    /// 通常表示では現在の位置と大きさを記録し、最大化の記録を解除すること
+    #[test]
+    fn normal_window_geometry_is_recorded() {
+        let observed = geometry(300, 200);
+        assert_eq!(next_geometry(None, observed, false), Some(observed));
+        let maximized = WindowGeometry {
+            maximized: true,
+            ..geometry(100, 100)
+        };
+        assert_eq!(
+            next_geometry(Some(maximized), observed, false),
+            Some(observed)
+        );
+    }
+
+    /// 最大化しても元の位置と大きさを保ち、最大化したことだけを記録すること
+    #[test]
+    fn maximized_window_keeps_original_geometry() {
+        let expected = WindowGeometry {
+            maximized: true,
+            ..geometry(100, 100)
+        };
+        // 通常表示から最大化した場合
+        assert_eq!(
+            next_geometry(Some(geometry(100, 100)), MAXIMIZED, false),
+            Some(expected)
+        );
+        // 最大化で起動した場合 (復元した値が初期値になる)
+        assert_eq!(
+            next_geometry(Some(expected), MAXIMIZED, false),
+            Some(expected)
+        );
+    }
+
+    /// 最小化しても、最小化する前の位置・大きさと最大化の状態を保つこと
+    #[test]
+    fn minimized_window_keeps_previous_state() {
+        let minimized = WindowGeometry {
+            width: 0,
+            height: 0,
+            ..geometry(-32000, -32000)
+        };
+        let maximized = WindowGeometry {
+            maximized: true,
+            ..geometry(100, 100)
+        };
+        for current in [geometry(100, 100), maximized] {
+            assert_eq!(next_geometry(Some(current), minimized, true), Some(current));
+        }
+    }
+
+    /// 元の位置と大きさが分からないうちは、最大化・最小化の寸法を記録しないこと
+    #[test]
+    fn unknown_geometry_is_not_filled_from_maximized_or_minimized() {
+        assert_eq!(next_geometry(None, MAXIMIZED, false), None);
+        assert_eq!(next_geometry(None, geometry(-32000, -32000), true), None);
+        // 最大化したまま最小化した場合
+        assert_eq!(next_geometry(None, MAXIMIZED, true), None);
     }
 }
