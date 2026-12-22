@@ -1,6 +1,5 @@
 //! トリミング後の画像の手動保存・自動保存
 
-use std::error::Error;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::thread;
@@ -148,12 +147,7 @@ impl App {
                 &ext,
                 options,
             )
-            .map_err(|e| {
-                let cause = e
-                    .source()
-                    .map_or_else(|| e.to_string(), ToString::to_string);
-                format!("自動保存エラー: {cause}")
-            })?;
+            .map_err(|e| format!("自動保存エラー: {}", e.cause_message()))?;
             Ok(path)
         });
     }
@@ -297,6 +291,9 @@ fn save_dialog_formats(first: Option<OutputFormat>) -> Vec<OutputFormat> {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::sync::Arc;
+
+    use image::{DynamicImage, RgbImage};
 
     use super::{resolve_save_path, save_dialog_formats, with_default_extension};
     use crate::app::actions::test_helpers::{
@@ -304,6 +301,7 @@ mod tests {
     };
     use crate::app::state::{App, ImageState, SaveKind, Settings, UpdateUiPhase};
     use crate::image_output::OutputFormat;
+    use crate::trim::TrimInfo;
 
     // ======================================================================
     // auto_save_if_enabled()
@@ -537,6 +535,45 @@ mod tests {
         });
 
         assert!(done, "エラーメッセージを期待したが: {}", app.status);
+    }
+
+    /// 自動保存の失敗は利用者向けの原因の説明を表示すること
+    #[test]
+    fn auto_save_error_status_shows_save_error_cause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App {
+            prefs: Settings {
+                auto_save: true,
+                auto_save_dir: tmp.path().to_path_buf(),
+                output_format: OutputFormat::Webp,
+                ..Settings::default()
+            },
+            image: trimmed_image_state(),
+            ..App::default()
+        };
+        // ロッシー WebP の上限を超える画像を、余白の無いトリミング結果として持たせる
+        app.image.original = Some(Arc::new(DynamicImage::ImageRgb8(RgbImage::new(16_384, 1))));
+        app.image.info = Some(TrimInfo {
+            orig_w: 16_384,
+            orig_h: 1,
+            trim_w: 16_384,
+            trim_h: 1,
+            offset_x: 0,
+            offset_y: 0,
+            extend_left: 0,
+            extend_top: 0,
+            extend_right: 0,
+            extend_bottom: 0,
+            fill: [255, 255, 255, 255],
+        });
+
+        app.auto_save_if_enabled();
+        assert!(poll_io_until(&mut app, |a| a.status.contains("エラー")));
+        assert_eq!(
+            app.status,
+            "自動保存エラー: ロッシー WebP は幅・高さとも 16383 px までのため保存できません \
+             (現在 16384 x 1 px)。ロスレス (品質最大) か別の形式を選んでください"
+        );
     }
 
     /// 自動保存に失敗した後は、同じ条件でも再度保存できること

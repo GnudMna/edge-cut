@@ -15,6 +15,7 @@ use image::{
     RgbImage,
 };
 
+use super::error::SaveError;
 use super::save::SaveOptions;
 use super::webp_lossy::encode_lossy;
 use crate::consts::{JPEG_FLATTEN_BACKGROUND, WEBP_QUALITY_MAX};
@@ -34,7 +35,7 @@ pub(super) fn encode_image(
     dpi: Option<Dpi>,
     format: ImageFormat,
     options: SaveOptions,
-) -> Result<Vec<u8>, ImageError> {
+) -> Result<Vec<u8>, SaveError> {
     let mut buf = Vec::new();
     let mut cursor = Cursor::new(&mut buf);
     let img = if format == ImageFormat::Jpeg {

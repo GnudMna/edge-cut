@@ -225,6 +225,22 @@ fn save_image_unknown_extension_keeps_existing_file() {
     assert_eq!(fs::read(&path).expect("read"), b"keep");
 }
 
+/// ロッシー WebP の寸法超過は対処の案内を含むエラーになること
+#[test]
+fn save_image_lossy_webp_too_large_keeps_guidance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("wide.webp");
+    let img = DynamicImage::ImageRgb8(image::RgbImage::new(16_384, 1));
+
+    let error = save_image(&img, None, None, &path).expect_err("寸法超過");
+    assert_eq!(
+        error.to_string(),
+        "保存エラー: ロッシー WebP は幅・高さとも 16383 px までのため保存できません \
+         (現在 16384 x 1 px)。ロスレス (品質最大) か別の形式を選んでください"
+    );
+    assert!(!path.exists());
+}
+
 /// 既存ファイルを新しい内容で上書きし、一時ファイルを残さないこと
 #[test]
 fn save_image_overwrites_without_leaving_temp_file() {
