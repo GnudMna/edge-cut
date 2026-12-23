@@ -106,6 +106,7 @@ impl App {
         let total = paths.len();
 
         self.batch.last_error_details.clear();
+        self.batch.last_aspect_skipped.clear();
         self.batch.errors_open = false;
         self.batch.skipped_inputs = skipped;
         self.batch.last_output_dir = Some(out_dir.clone());
@@ -174,8 +175,9 @@ impl App {
                     let note = skipped_note(self.batch.skipped_inputs);
                     self.status = format!("{}{note}", result.summary());
                     self.batch.last_error_details = result.errors;
-                    // 件数が多いとステータスバーでは読めないため、失敗があれば一覧を自動で開く
-                    self.batch.errors_open = !self.batch.last_error_details.is_empty();
+                    self.batch.last_aspect_skipped = result.aspect_skipped;
+                    // 件数が多いとステータスバーでは読めないため、失敗や未適用があれば一覧を自動で開く
+                    self.batch.errors_open = self.batch.has_report();
                     done = true;
                     break;
                 }
@@ -187,6 +189,7 @@ impl App {
                 Err(TryRecvError::Disconnected) => {
                     self.status = "一括トリミングが異常終了しました".into();
                     self.batch.last_error_details.clear();
+                    self.batch.last_aspect_skipped.clear();
                     self.batch.errors_open = false;
                     done = true;
                     break;
@@ -278,6 +281,24 @@ mod tests {
         assert!(app.batch.rx.is_none());
         assert_eq!(app.batch.last_error_details, Vec::<String>::new());
         assert_eq!(app.status, "一括トリミングが異常終了しました");
+    }
+
+    /// アスペクト比を適用できなかったファイルがあれば、失敗がなくても完了時に一覧を開くこと
+    #[test]
+    fn poll_batch_result_opens_list_for_aspect_skipped() {
+        let mut app = App::default();
+        let (tx, rx) = mpsc::channel();
+        app.batch.rx = Some(rx);
+        app.batch.running = true;
+        let mut result = BatchTrimResult::fatal(PathBuf::from("out"), "");
+        result.fatal_error = None;
+        result.aspect_skipped = vec!["a.png: 理由".into()];
+        tx.send(BatchProgress::Finished(result)).unwrap();
+
+        app.poll_batch_result();
+
+        assert_eq!(app.batch.last_aspect_skipped, ["a.png: 理由"]);
+        assert!(app.batch.errors_open);
     }
 
     /// 失敗したファイルがあるときのみ、完了時にエラー一覧を開くこと

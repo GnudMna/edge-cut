@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::runner::{
-    estimate_peak_bytes, max_output_bytes, run_batch_trim_with_workers, run_batch_with,
+    SavedFile, estimate_peak_bytes, max_output_bytes, run_batch_trim_with_workers, run_batch_with,
 };
 use super::*;
 use crate::consts::{MAX_IMAGE_HEIGHT, MAX_IMAGE_PIXELS, MAX_IMAGE_WIDTH, PADDING_MAX};
@@ -551,7 +551,7 @@ fn batch_counts_panicked_file_as_error_and_continues() {
         .collect();
     let process = |path: &Path| {
         assert!(path != Path::new("boom.png"), "テスト用の panic");
-        Ok(false)
+        Ok(SavedFile::default())
     };
 
     // 逐次・並列のどちらでも panic を呼び出し元へ伝えない
@@ -600,6 +600,43 @@ fn batch_errors_show_input_paths_for_same_named_files() {
         );
     }
     assert_ne!(result.errors[0], result.errors[1]);
+}
+
+/// アスペクト比を適用できないファイルは保存したうえで、入力パスと理由を記録すること
+#[test]
+fn batch_reports_files_saved_without_aspect() {
+    let ws = TempDir::new();
+    let out = ws.path("out");
+    fs::create_dir_all(&out).expect("out dir");
+    let inputs = [ws.path("a.png"), ws.path("b.png")];
+    for p in &inputs {
+        write_bordered_png(p);
+    }
+    // 極端な比率へ広げて、出力サイズの上限を超えさせる
+    let mut params = default_params();
+    params.trim.aspect = Some(AspectRatio {
+        w: MAX_IMAGE_WIDTH,
+        h: 1,
+        fit: AspectFit::Expand,
+    });
+
+    // 上書きの有無で保存の経路が分かれる
+    for overwrite in [false, true] {
+        params.save_options.overwrite = overwrite;
+        let cancel = AtomicBool::new(false);
+        let result = run_batch_trim(&inputs, &out, params, &cancel, |_, _| {});
+
+        assert_eq!(result.saved, 2);
+        assert_eq!(result.errors, Vec::<String>::new());
+        assert_eq!(result.aspect_skipped.len(), 2);
+        for (entry, input) in result.aspect_skipped.iter().zip(&inputs) {
+            assert!(
+                entry.starts_with(&format!("{}: ", input.display())),
+                "{entry}"
+            );
+            assert!(entry.contains("出力サイズの上限"), "{entry}");
+        }
+    }
 }
 
 /// 空の入力では何もせず正常終了すること

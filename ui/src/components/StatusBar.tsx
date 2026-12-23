@@ -1,4 +1,4 @@
-// ステータスバー (処理状況・一括トリミングの進捗・エラー・設定の保存失敗・背景色の手動指定)
+// ステータスバー (処理状況・一括トリミングの進捗・エラー・アスペクト比の未適用・設定の保存失敗・背景色の手動指定)
 
 import { send } from "../bridge";
 import { cssColor } from "../lib/format";
@@ -8,6 +8,7 @@ import { Icon } from "./Icon";
 export function StatusBar({ s }: { s: Snapshot }) {
   const busy = s.busy.trimming || s.busy.saving || s.busy.loading || s.batch.running;
   const errors = s.batch.errors.length;
+  const aspectSkipped = s.batch.aspectSkipped.length;
   const { processed, total } = s.batch;
   const trim = s.image?.trim;
 
@@ -35,6 +36,13 @@ export function StatusBar({ s }: { s: Snapshot }) {
         <button type="button" className="status-chip status-error" onClick={() => send({ type: "showBatchErrors" })}>
           <Icon name="alert" size={13} />
           エラー {errors} 件
+        </button>
+      )}
+
+      {aspectSkipped > 0 && (
+        <button type="button" className="status-chip status-warn" onClick={() => send({ type: "showBatchErrors" })}>
+          <Icon name="alert" size={13} />
+          アスペクト比未適用 {aspectSkipped} 件
         </button>
       )}
 

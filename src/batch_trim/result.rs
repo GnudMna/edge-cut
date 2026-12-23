@@ -42,6 +42,10 @@ pub struct BatchTrimResult {
     pub renamed: usize,
     /// 失敗したファイルごとのメッセージ (`{入力パス}: {理由}`)
     pub errors: Vec<String>,
+    /// アスペクト比の固定を適用せずに保存したファイルごとのメッセージ (`{入力パス}: {理由}`)
+    ///
+    /// 対象のファイルは `saved` にも含む
+    pub aspect_skipped: Vec<String>,
     /// ユーザーにより途中キャンセルされたか
     pub cancelled: bool,
     /// 対象ファイル総数
@@ -67,6 +71,7 @@ impl BatchTrimResult {
             saved: 0,
             renamed: 0,
             errors: Vec::new(),
+            aspect_skipped: Vec::new(),
             cancelled: false,
             total: 0,
             out_dir,
@@ -88,45 +93,53 @@ impl BatchTrimResult {
         }
 
         let dest = self.out_dir.display();
+        // 保存はできたが指定どおりでない件数を、件数の後ろに続けて示す
+        let mut notes = Vec::new();
+        if self.renamed > 0 {
+            notes.push(format!("{} 件は連番回避", self.renamed));
+        }
+        if !self.aspect_skipped.is_empty() {
+            notes.push(format!(
+                "{} 件はアスペクト比を固定できず",
+                self.aspect_skipped.len()
+            ));
+        }
+        let trailing_notes = notes
+            .iter()
+            .fold(String::new(), |acc, note| acc + "、" + note);
+
         if self.cancelled {
-            let renamed_note = if self.renamed > 0 {
-                format!("、{renamed} 件は連番回避", renamed = self.renamed)
-            } else {
-                String::new()
-            };
             return format!(
-                "一括トリミングをキャンセルしました ({saved}/{total} 保存済み{renamed_note}) → {dest}",
+                "一括トリミングをキャンセルしました ({saved}/{total} 保存済み{trailing_notes}) → {dest}",
                 saved = self.saved,
                 total = self.total,
-                renamed_note = renamed_note,
             );
         }
 
         let error_count = self.errors.len();
         if error_count == 0 {
-            let renamed_note = if self.renamed > 0 {
-                format!(" ({renamed} 件は連番回避)", renamed = self.renamed)
-            } else {
+            let notes = if notes.is_empty() {
                 String::new()
+            } else {
+                format!(" ({})", notes.join("、"))
             };
             return format!(
-                "一括トリミング完了: {saved}/{total} ファイルを保存{renamed_note} → {dest}",
+                "一括トリミング完了: {saved}/{total} ファイルを保存{notes} → {dest}",
                 saved = self.saved,
                 total = self.total,
-                renamed_note = renamed_note,
             );
         }
 
         let first = self.errors.first().map_or("", String::as_str);
         if error_count == 1 {
             format!(
-                "一括トリミング完了: {saved}/{total} 成功、1 件エラー → {dest} ({first})",
+                "一括トリミング完了: {saved}/{total} 成功、1 件エラー{trailing_notes} → {dest} ({first})",
                 saved = self.saved,
                 total = self.total,
             )
         } else {
             format!(
-                "一括トリミング完了: {saved}/{total} 成功、{error_count} 件エラー → {dest} (先頭: {first})",
+                "一括トリミング完了: {saved}/{total} 成功、{error_count} 件エラー{trailing_notes} → {dest} (先頭: {first})",
                 saved = self.saved,
                 total = self.total,
             )
@@ -148,6 +161,7 @@ mod tests {
             saved: 1,
             renamed: 0,
             errors: vec!["a.png: err1".into(), "b.png: err2".into()],
+            aspect_skipped: Vec::new(),
             cancelled: false,
             total: 3,
             out_dir: PathBuf::from("/out"),
@@ -157,5 +171,23 @@ mod tests {
         assert!(msg.contains("2 件エラー"));
         assert!(msg.contains("先頭: a.png: err1"));
         assert!(!msg.contains("b.png: err2"));
+    }
+
+    /// アスペクト比を適用できなかった件数を、完了・エラー・キャンセルのいずれの要約にも含めること
+    #[test]
+    fn summary_reports_aspect_skipped_count() {
+        let mut result = BatchTrimResult::fatal(PathBuf::from("/out"), "");
+        result.fatal_error = None;
+        result.saved = 2;
+        result.total = 2;
+        result.aspect_skipped = vec!["a.png: 理由".into()];
+        let note = "1 件はアスペクト比を固定できず";
+        assert!(result.summary().contains(note));
+
+        result.errors = vec!["b.png: err".into()];
+        assert!(result.summary().contains(note));
+
+        result.cancelled = true;
+        assert!(result.summary().contains(note));
     }
 }

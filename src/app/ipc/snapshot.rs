@@ -178,6 +178,8 @@ pub(in crate::app) struct BatchView {
     pub total: usize,
     /// 直近の一括トリミングで失敗したファイルとその理由
     pub errors: Vec<String>,
+    /// 直近の一括トリミングでアスペクト比の固定を適用せずに保存したファイルとその理由
+    pub aspect_skipped: Vec<String>,
     /// エラー一覧を表示中か
     pub errors_open: bool,
 }
@@ -347,6 +349,7 @@ impl App {
                 processed: self.batch.progress.0,
                 total: self.batch.progress.1,
                 errors: self.batch.last_error_details.clone(),
+                aspect_skipped: self.batch.last_aspect_skipped.clone(),
                 errors_open: self.batch.errors_open,
             },
             update: UpdateView {

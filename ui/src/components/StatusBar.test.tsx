@@ -11,7 +11,7 @@ describe("StatusBar", () => {
   it("エラー件数と背景色の手動指定を押すとコマンドを送る", () => {
     const commands = captureCommands();
     const s = snapshot({
-      batch: { running: false, processed: 2, total: 2, errors: ["a", "b"], errorsOpen: false },
+      batch: { running: false, processed: 2, total: 2, errors: ["a", "b"], aspectSkipped: [], errorsOpen: false },
       background: { color: [0, 0, 0, 255], manual: true, picking: false },
     });
     render(<StatusBar s={s} />);
@@ -20,13 +20,21 @@ describe("StatusBar", () => {
     expect(commands()).toEqual([{ type: "showBatchErrors" }, { type: "resetBackground" }]);
   });
 
+  it("アスペクト比を固定できなかった件数を押すと一覧を開くコマンドを送る", () => {
+    const commands = captureCommands();
+    const batch = { running: false, processed: 2, total: 2, errors: [], aspectSkipped: ["a", "b"], errorsOpen: false };
+    render(<StatusBar s={snapshot({ batch })} />);
+    fireEvent.click(screen.getByRole("button", { name: "アスペクト比未適用 2 件" }));
+    expect(commands()).toEqual([{ type: "showBatchErrors" }]);
+  });
+
   it("設定の保存に失敗している間は理由つきで表示する", () => {
     render(<StatusBar s={snapshot({ settingsSaveError: "設定を保存できない: 理由" })} />);
     expect(screen.getByTitle("設定を保存できない: 理由").textContent).toBe("設定を保存できません");
   });
 
   it("一括処理中は進捗を表示する", () => {
-    render(<StatusBar s={snapshot({ batch: { running: true, processed: 1, total: 4, errors: [], errorsOpen: false } })} />);
+    render(<StatusBar s={snapshot({ batch: { running: true, processed: 1, total: 4, errors: [], aspectSkipped: [], errorsOpen: false } })} />);
     expect(screen.queryByText("1/4")).not.toBeNull();
   });
 });

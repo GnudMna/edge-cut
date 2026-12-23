@@ -10,7 +10,9 @@ export function Dialogs({ s }: { s: Snapshot }) {
   return (
     <>
       {s.update.open && <UpdateDialog s={s} />}
-      {s.batch.errorsOpen && s.batch.errors.length > 0 && <BatchErrorsDialog errors={s.batch.errors} />}
+      {s.batch.errorsOpen && s.batch.errors.length + s.batch.aspectSkipped.length > 0 && (
+        <BatchReportDialog errors={s.batch.errors} aspectSkipped={s.batch.aspectSkipped} />
+      )}
       {s.closeConfirm && <CloseConfirmDialog />}
     </>
   );
@@ -126,18 +128,19 @@ function UpdateDialog({ s }: { s: Snapshot }) {
   }
 }
 
-function BatchErrorsDialog({ errors }: { errors: string[] }) {
+function BatchReportDialog({ errors, aspectSkipped }: { errors: string[]; aspectSkipped: string[] }) {
   const close = () => send({ type: "closeBatchErrors" });
+  const failed = errors.length > 0;
   return (
     <Dialog
-      title="一括トリミングのエラー"
+      title={failed ? "一括トリミングのエラー" : "一括トリミングの確認事項"}
       icon="alert"
-      tone="danger"
+      tone={failed ? "danger" : "warn"}
       wide
       onClose={close}
       actions={
         <>
-          <Button icon="copy" onClick={() => void navigator.clipboard?.writeText(errors.join("\n"))}>
+          <Button icon="copy" onClick={() => void navigator.clipboard?.writeText([...errors, ...aspectSkipped].join("\n"))}>
             すべてコピー
           </Button>
           <Button variant="primary" onClick={close}>
@@ -146,15 +149,26 @@ function BatchErrorsDialog({ errors }: { errors: string[] }) {
         </>
       }
     >
-      <p>{errors.length} 件のファイルが失敗した</p>
+      {failed && <ReportList summary={`${errors.length} 件のファイルが失敗した`} entries={errors} />}
+      {aspectSkipped.length > 0 && (
+        <ReportList summary={`${aspectSkipped.length} 件のファイルはアスペクト比を固定せずに保存した`} entries={aspectSkipped} />
+      )}
+    </Dialog>
+  );
+}
+
+function ReportList({ summary, entries }: { summary: string; entries: string[] }) {
+  return (
+    <>
+      <p>{summary}</p>
       <ul className="error-list">
-        {errors.map((e, i) => (
+        {entries.map((e, i) => (
           <li key={i} className="mono">
             {e}
           </li>
         ))}
       </ul>
-    </Dialog>
+    </>
   );
 }
 

@@ -291,7 +291,7 @@ impl App {
                 }
             }
             Command::ShowBatchErrors => {
-                self.batch.errors_open = !self.batch.last_error_details.is_empty();
+                self.batch.errors_open = self.batch.has_report();
             }
             Command::CloseBatchErrors => self.batch.errors_open = false,
             Command::ConfirmClose => {

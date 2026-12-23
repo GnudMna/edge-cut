@@ -55,8 +55,15 @@ describe("Dialogs", () => {
     expect(commands()).toEqual([{ type: "cancelClose" }, { type: "confirmClose" }]);
   });
 
+  it("アスペクト比を固定できなかったファイルだけでも一覧にする", () => {
+    const batch = { running: false, processed: 1, total: 1, errors: [], aspectSkipped: ["c.png"], errorsOpen: true };
+    render(<Dialogs s={snapshot({ batch })} />);
+    expect(screen.queryByText("一括トリミングの確認事項")).not.toBeNull();
+    expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["c.png"]);
+  });
+
   it("一括トリミングのエラーを一覧にする", () => {
-    const batch = { running: false, processed: 2, total: 2, errors: ["a.png", "b.png"], errorsOpen: true };
+    const batch = { running: false, processed: 2, total: 2, errors: ["a.png", "b.png"], aspectSkipped: [], errorsOpen: true };
     render(<Dialogs s={snapshot({ batch })} />);
     expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["a.png", "b.png"]);
   });

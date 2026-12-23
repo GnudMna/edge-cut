@@ -24,7 +24,7 @@ function open(s: Snapshot): () => unknown[] {
   return () => commands().slice(1);
 }
 
-const running = { running: true, processed: 0, total: 2, errors: [], errorsOpen: false };
+const running = { running: true, processed: 0, total: 2, errors: [], aspectSkipped: [], errorsOpen: false };
 
 describe("App", () => {
   it("表示の準備ができたら ready を送る", () => {

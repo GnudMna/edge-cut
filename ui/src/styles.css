@@ -1791,6 +1791,11 @@ span.status-chip {
   color: var(--danger);
 }
 
+.dialog-icon.tone-warn {
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
 .dialog-icon.tone-success {
   background: var(--good-soft);
   color: var(--good);

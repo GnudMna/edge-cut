@@ -117,7 +117,7 @@ export function MenuList({ items, onClose }: MenuProps) {
 interface DialogProps {
   title: string;
   icon?: IconName;
-  tone?: "default" | "danger" | "success";
+  tone?: "default" | "danger" | "warn" | "success";
   children: ReactNode;
   actions: ReactNode;
   /** Esc・背景クリックで閉じる。`undefined` のときは閉じられない */

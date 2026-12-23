@@ -87,7 +87,7 @@ export interface Snapshot {
   image: ImageView | null;
   background: { color: Rgba | null; manual: boolean; picking: boolean };
   busy: { trimming: boolean; saving: boolean; loading: boolean; dialog: boolean; canOutput: boolean };
-  batch: { running: boolean; processed: number; total: number; errors: string[]; errorsOpen: boolean };
+  batch: { running: boolean; processed: number; total: number; errors: string[]; aspectSkipped: string[]; errorsOpen: boolean };
   update: { open: boolean; applyBlocked: boolean; phase: UpdatePhase };
   closeConfirm: boolean;
   bundled: { docs: boolean; license: boolean; thirdPartyNotices: boolean };

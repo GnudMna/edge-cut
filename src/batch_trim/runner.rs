@@ -20,7 +20,7 @@ use crate::consts::{
 use crate::image_load::{LoadedImage, open_image_with_icc_reserving};
 use crate::image_output::{save_image_unique_with, save_trimmed_output_with, trimmed_file_stem};
 use crate::panic_message::catch_panic;
-use crate::trim::{AspectFit, AspectRatio, apply_trim, detect_trim_with_options};
+use crate::trim::{AspectFit, AspectRatio, AspectSkip, apply_trim, detect_trim_with_options};
 
 // ======================================================================
 // 一括処理
@@ -31,6 +31,7 @@ use crate::trim::{AspectFit, AspectRatio, apply_trim, detect_trim_with_options};
 /// 同時に処理するファイルの見積もりメモリの合計は `BATCH_MEMORY_BUDGET_BYTES` までに抑える
 /// 各ファイルの処理開始前にキャンセルフラグを確認し、処理中のファイルは完了まで続ける
 /// 出力パスが既存ファイルと衝突する場合は連番サフィックスで回避する
+/// アスペクト比の固定を適用できないファイルは適用せずに保存し、`aspect_skipped` に記録する
 /// 上書き設定が有効でも、入力ファイルは上書きしない
 /// 1 ファイルの処理が panic した場合はそのファイルを `BatchFileError::Panic` として集計し、残りを続ける
 ///
@@ -42,7 +43,7 @@ use crate::trim::{AspectFit, AspectRatio, apply_trim, detect_trim_with_options};
 /// * `on_progress`  - 各ファイル完了後に `(処理済み数, 総数)` で呼ばれる (呼び出し元スレッドで実行)
 ///
 /// # Returns
-/// * `BatchTrimResult` - 保存件数・連番回避件数・失敗一覧・キャンセル有無
+/// * `BatchTrimResult` - 保存件数・連番回避件数・失敗一覧・アスペクト比の未適用一覧・キャンセル有無
 #[must_use]
 pub fn run_batch_trim(
     paths: &[PathBuf],
@@ -91,20 +92,29 @@ pub(super) fn run_batch_trim_with_workers(
     })
 }
 
+/// 保存に成功した 1 ファイル分の結果
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct SavedFile {
+    /// 連番サフィックスで衝突回避したか
+    pub renamed: bool,
+    /// アスペクト比の固定を適用せずに保存した場合の理由
+    pub aspect_skip: Option<AspectSkip>,
+}
+
 /// 1 ファイル分の処理を差し替えて一括処理する
 ///
 /// `process` の panic は `catch_unwind` で捕捉し、そのファイルのエラーとして集計する
 /// (捕捉しないと `thread::scope` が panic を呼び出し元へ伝え、完了を通知できなくなる)
 ///
 /// # Arguments
-/// * `process` - 1 ファイル分の処理。保存時に連番で衝突回避したら `Ok(true)` を返す
+/// * `process` - 1 ファイル分の処理。保存できたら `SavedFile` を返す
 pub(super) fn run_batch_with(
     paths: &[PathBuf],
     out_dir: &Path,
     cancel: &AtomicBool,
     mut on_progress: impl FnMut(usize, usize),
     workers: usize,
-    process: impl Fn(&Path) -> Result<bool, BatchFileError> + Sync,
+    process: impl Fn(&Path) -> Result<SavedFile, BatchFileError> + Sync,
 ) -> BatchTrimResult {
     let total = paths.len();
     let workers = workers.clamp(1, total.max(1));
@@ -123,7 +133,7 @@ pub(super) fn run_batch_with(
         }
     } else {
         thread::scope(|s| {
-            let (tx, rx) = mpsc::channel::<(usize, Result<bool, BatchFileError>)>();
+            let (tx, rx) = mpsc::channel::<(usize, Result<SavedFile, BatchFileError>)>();
             for _ in 0..workers {
                 let tx = tx.clone();
                 let queue = &queue;
@@ -146,24 +156,31 @@ pub(super) fn run_batch_with(
         });
     }
 
-    // 完了順に依存しないよう、エラーは入力順に並べる
-    tally.errors.sort_unstable_by_key(|(index, _)| *index);
-    // 別フォルダの同名ファイルを区別し、一覧から元のファイルを探せるよう入力パスで示す
-    let errors = tally
-        .errors
-        .into_iter()
-        .map(|(index, e)| format!("{}: {e}", paths[index].display()))
-        .collect();
+    let errors = label_by_input(paths, tally.errors);
+    let aspect_skipped = label_by_input(paths, tally.aspect_skipped);
 
     BatchTrimResult {
         saved: tally.saved,
         renamed: tally.renamed,
         errors,
+        aspect_skipped,
         cancelled: queue.skipped.into_inner(),
         total,
         out_dir: out_dir.to_path_buf(),
         fatal_error: None,
     }
+}
+
+/// `(インデックス, 理由)` の列を、入力順の `{入力パス}: {理由}` にする
+///
+/// 完了順に依存しないよう入力順に並べる
+/// 別フォルダの同名ファイルを区別し、一覧から元のファイルを探せるよう入力パスで示す
+fn label_by_input(paths: &[PathBuf], mut entries: Vec<(usize, String)>) -> Vec<String> {
+    entries.sort_unstable_by_key(|(index, _)| *index);
+    entries
+        .into_iter()
+        .map(|(index, reason)| format!("{}: {reason}", paths[index].display()))
+        .collect()
 }
 
 /// ワーカー間で共有する未着手ファイルの払い出し口
@@ -202,16 +219,21 @@ struct Tally {
     renamed: usize,
     /// 失敗したファイルの `(インデックス, 理由)`
     errors: Vec<(usize, String)>,
+    /// アスペクト比の固定を適用せずに保存したファイルの `(インデックス, 理由)`
+    aspect_skipped: Vec<(usize, String)>,
 }
 
 impl Tally {
     /// 1 ファイル分の結果を加算する
-    fn record(&mut self, index: usize, result: Result<bool, BatchFileError>) {
+    fn record(&mut self, index: usize, result: Result<SavedFile, BatchFileError>) {
         match result {
-            Ok(file_renamed) => {
+            Ok(file) => {
                 self.saved += 1;
-                if file_renamed {
+                if file.renamed {
                     self.renamed += 1;
+                }
+                if let Some(skip) = file.aspect_skip {
+                    self.aspect_skipped.push((index, skip.message().into()));
                 }
             }
             Err(e) => self.errors.push((index, e.to_string())),
@@ -231,11 +253,11 @@ impl Tally {
 /// * `path` - 処理するファイル
 ///
 /// # Returns
-/// * `Result<bool, BatchFileError>` - `process` の結果。panic した場合は `BatchFileError::Panic`
+/// * `Result<SavedFile, BatchFileError>` - `process` の結果。panic した場合は `BatchFileError::Panic`
 fn process_guarded(
-    process: &impl Fn(&Path) -> Result<bool, BatchFileError>,
+    process: &impl Fn(&Path) -> Result<SavedFile, BatchFileError>,
     path: &Path,
-) -> Result<bool, BatchFileError> {
+) -> Result<SavedFile, BatchFileError> {
     // 共有状態は払い出し口のアトミック変数のみで、panic 後も不整合にならない
     catch_panic(|| process(path)).unwrap_or_else(|msg| Err(BatchFileError::Panic(msg)))
 }
@@ -258,7 +280,7 @@ fn process_one(
     budget: &MemoryBudget,
     written: &Mutex<HashMap<String, usize>>,
     inputs: &HashSet<PathBuf>,
-) -> Result<bool, BatchFileError> {
+) -> Result<SavedFile, BatchFileError> {
     // ヘッダの検証後、デコード前に見積もり分を確保する
     let (
         LoadedImage {
@@ -319,7 +341,10 @@ fn process_one(
             &ext,
             params.save_options,
         )?;
-        return Ok(nth > 1);
+        return Ok(SavedFile {
+            renamed: nth > 1,
+            aspect_skip: bounds.aspect_skip,
+        });
     }
     let (_, file_renamed) = save_trimmed_output_with(
         &trimmed,
@@ -331,7 +356,10 @@ fn process_one(
         source_format,
         params.save_options,
     )?;
-    Ok(file_renamed)
+    Ok(SavedFile {
+        renamed: file_renamed,
+        aspect_skip: bounds.aspect_skip,
+    })
 }
 
 /// デコード前の寸法から、トリム後の出力画像のバイト数の上限を求める
