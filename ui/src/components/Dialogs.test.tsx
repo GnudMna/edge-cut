@@ -27,6 +27,36 @@ describe("Dialogs", () => {
     expect(commands()).toEqual([{ type: "applyUpdate" }, { type: "closeUpdate" }]);
   });
 
+  it("確認が終わって表示が切り替わると主ボタンにフォーカスする", () => {
+    const view = (phase: UpdatePhase) => <Dialogs s={snapshot({ update: { open: true, applyBlocked: false, phase } })} />;
+    const { rerender } = render(view({ kind: "checking" }));
+    rerender(view(available));
+    expect(document.activeElement?.textContent).toBe("更新する");
+    rerender(view({ kind: "checking" }));
+    expect(document.activeElement?.textContent).toBe("閉じる");
+    rerender(view({ kind: "upToDate", current: "1.1.0" }));
+    expect(document.activeElement?.textContent).toBe("閉じる");
+  });
+
+  it("更新を始められるようになったら「更新する」にフォーカスする", () => {
+    const view = (applyBlocked: boolean) => <Dialogs s={snapshot({ update: { open: true, applyBlocked, phase: available } })} />;
+    const { rerender } = render(view(true));
+    rerender(view(false));
+    expect(document.activeElement?.textContent).toBe("更新する");
+  });
+
+  it("上にダイアログがある間はフォーカスを奪わず、閉じたら下のダイアログに戻す", () => {
+    const view = (phase: UpdatePhase, closeConfirm: boolean) => (
+      <Dialogs s={snapshot({ closeConfirm, update: { open: true, applyBlocked: false, phase } })} />
+    );
+    const { rerender } = render(view({ kind: "checking" }, true));
+    expect(document.activeElement?.textContent).toBe("続ける");
+    rerender(view(available, true));
+    expect(document.activeElement?.textContent).toBe("続ける");
+    rerender(view(available, false));
+    expect(document.activeElement?.textContent).toBe("更新する");
+  });
+
   it("一括処理や保存の間は更新を始められない", () => {
     update(available, true);
     // 無効な主ボタンの代わりに、押せるボタンへフォーカスする

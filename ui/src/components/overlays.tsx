@@ -123,16 +123,37 @@ interface DialogProps {
   /** Esc・背景クリックで閉じる。`undefined` のときは閉じられない */
   onClose?: (() => void) | undefined;
   wide?: boolean;
+  /** 値が変わるとフォーカスし直す。開いたままボタンが入れ替わるダイアログで指定する */
+  focusKey?: string;
 }
 
-export function Dialog({ title, icon, tone = "default", children, actions, onClose, wide }: DialogProps) {
+/** 重なっているうち最前面 (文書順で最後) のダイアログ */
+function topDialog(): Element | undefined {
+  return Array.from(document.querySelectorAll(".dialog-backdrop > [role=dialog]")).pop();
+}
+
+/** ダイアログの主ボタン (無ければ先頭のボタン) にフォーカスする */
+function focusAction(dialog: Element) {
+  // カンマ区切りのセレクタは文書順で一致するため、主ボタンを先に分けて探す
+  // 無効なボタンはフォーカスできないため除く
+  const find = (selector: string) => dialog.querySelector<HTMLButtonElement>(`.dialog-actions ${selector}:not(:disabled)`);
+  (find(".btn-primary") ?? find(".btn"))?.focus();
+}
+
+export function Dialog({ title, icon, tone = "default", children, actions, onClose, wide, focusKey }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    // カンマ区切りのセレクタは文書順で一致するため、主ボタンを先に分けて探す
-    // 無効なボタンはフォーカスできないため除く
-    const find = (selector: string) => ref.current?.querySelector<HTMLButtonElement>(`.dialog-actions ${selector}:not(:disabled)`);
-    (find(".btn-primary") ?? find(".btn"))?.focus();
-  }, []);
+    // 下に重なっている間はフォーカスを奪わない (上のダイアログを Enter で操作できるようにする)
+    if (ref.current && ref.current === topDialog()) focusAction(ref.current);
+  }, [focusKey]);
+  useEffect(
+    // 閉じたら、下に残るダイアログへフォーカスを戻す
+    () => () => {
+      const top = topDialog();
+      if (top && !top.contains(document.activeElement)) focusAction(top);
+    },
+    [],
+  );
   useEffect(() => {
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {

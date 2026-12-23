@@ -31,7 +31,7 @@ function UpdateDialog({ s }: { s: Snapshot }) {
     case "idle":
     case "checking":
       return (
-        <Dialog title="アップデート" icon="refresh" onClose={close} actions={closeButton}>
+        <Dialog focusKey={phase.kind} title="アップデート" icon="refresh" onClose={close} actions={closeButton}>
           <div className="dialog-progress">
             <span className="spinner spinner-sm" />
             更新を確認しています…
@@ -41,6 +41,7 @@ function UpdateDialog({ s }: { s: Snapshot }) {
     case "upToDate":
       return (
         <Dialog
+          focusKey={phase.kind}
           title="最新版を使用しています"
           icon="check"
           tone="success"
@@ -60,6 +61,8 @@ function UpdateDialog({ s }: { s: Snapshot }) {
     case "available":
       return (
         <Dialog
+          // 更新を始められるようになったら、主ボタンへフォーカスし直す
+          focusKey={`${phase.kind}:${s.update.applyBlocked}`}
           title="新しいバージョンがあります"
           icon="download"
           onClose={close}
@@ -92,6 +95,7 @@ function UpdateDialog({ s }: { s: Snapshot }) {
     case "error":
       return (
         <Dialog
+          focusKey={phase.kind}
           title="更新に失敗しました"
           icon="alert"
           tone="danger"
@@ -110,14 +114,14 @@ function UpdateDialog({ s }: { s: Snapshot }) {
       );
     case "updaterRunning":
       return (
-        <Dialog title="アップデート" icon="download" onClose={close} actions={closeButton}>
+        <Dialog focusKey={phase.kind} title="アップデート" icon="download" onClose={close} actions={closeButton}>
           <p>更新プログラムで v{phase.latest} への更新を進めている</p>
           <p className="muted small">更新プログラムの画面を閉じると、更新せずに戻る</p>
         </Dialog>
       );
     case "exiting":
       return (
-        <Dialog title="アップデート" icon="refresh" actions={null}>
+        <Dialog focusKey={phase.kind} title="アップデート" icon="refresh" actions={null}>
           <div className="dialog-progress">
             <span className="spinner spinner-sm" />
             更新のため EdgeCut を終了しています…

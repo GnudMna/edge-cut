@@ -199,6 +199,8 @@ impl LoopState {
                 self.send_snapshot();
                 self.window.set_visible(true);
                 self.window.set_focus();
+                // キー操作 (Enter で主ボタンを押す) が届くように、WebView にもフォーカスを渡す
+                let _ = self.webview.focus();
                 self.start_flow();
             }
             UpdaterCommand::Choose { action } => self.bridge.choose(action.into()),
