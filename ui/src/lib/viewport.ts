@@ -25,6 +25,9 @@ export const FIT_MARGIN_Y = 56;
 /** ホイール 1 段あたりの倍率 */
 export const WHEEL_STEP = 1.2;
 
+/** ホイール 1 段の移動量 (`WheelEvent` の delta) */
+const WHEEL_NOTCH = 100;
+
 /** 表示する内容とペインの大きさ */
 export interface Frame {
   /** 内容の幅 (元画像の px) */
@@ -90,6 +93,32 @@ export function zoomAt(view: PaneView, f: Frame, nextZoom: number, px: number, p
 /** ドラッグで位置を動かす */
 export function panBy(view: PaneView, f: Frame, dx: number, dy: number): PaneView {
   return clampView({ ...view, offsetX: view.offsetX + dx, offsetY: view.offsetY + dy }, f);
+}
+
+/** ホイール操作のうち、ズームとパンに使う値 */
+export type Wheel = Pick<WheelEvent, "deltaX" | "deltaY" | "shiftKey" | "ctrlKey">;
+
+/**
+ * ホイール操作を反映する
+ *
+ * Shift を押したホイールと横方向のスクロールは左右の移動、それ以外は移動量に応じた拡大・縮小にする
+ * (1 回の操作は 1 段まで)。`ctrlKey` はタッチパッドのピンチでも立つ
+ *
+ * @param px カーソルの位置 (ペインの中心からの CSS px)
+ * @param py カーソルの位置 (ペインの中心からの CSS px)
+ */
+export function wheelAt(view: PaneView, f: Frame, wheel: Wheel, px: number, py: number): PaneView {
+  const { deltaX, deltaY, shiftKey, ctrlKey } = wheel;
+  if (!ctrlKey && (shiftKey || Math.abs(deltaX) > Math.abs(deltaY))) {
+    // Shift を押したホイールは、移動量が deltaX と deltaY のどちらに入る場合もある
+    return panBy(view, f, -(deltaX || deltaY), 0);
+  }
+  if (deltaY === 0) return view;
+  // ピンチの移動量は倍率の対数の 100 倍で届くため、指の開きに合わせる
+  const step = Math.log(WHEEL_STEP);
+  const amount = ctrlKey ? -deltaY / 100 : (-deltaY / WHEEL_NOTCH) * step;
+  const factor = Math.exp(Math.min(step, Math.max(-step, amount)));
+  return zoomAt(view, f, effectiveZoom(view, f) * factor, px, py);
 }
 
 /**

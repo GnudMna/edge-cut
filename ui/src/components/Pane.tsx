@@ -14,6 +14,7 @@ import {
   fitZoom,
   panBy,
   paneToContent,
+  wheelAt,
   zoomAt,
 } from "../lib/viewport";
 import { canPanContent, contentBounds, insideImage, previewPixel, toRgba } from "../lib/pane";
@@ -238,8 +239,7 @@ export function Pane({ kind, bitmap, width, height, trim, view, onViewChange, pi
       onWheel={(e) => {
         const r = wrapRef.current?.getBoundingClientRect();
         if (!r) return;
-        const factor = e.deltaY < 0 ? WHEEL_STEP : 1 / WHEEL_STEP;
-        onViewChange(zoomAt(view, frame, zoom * factor, e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2));
+        onViewChange(wheelAt(view, frame, e, e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2));
       }}
       onPointerDown={(e) => {
         if (e.button !== 0 && e.button !== 1) return;

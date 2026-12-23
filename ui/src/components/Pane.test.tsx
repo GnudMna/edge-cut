@@ -98,4 +98,27 @@ describe("Pane", () => {
     fireEvent.wheel(f.pane, { deltaY: -100, clientX: 200, clientY: 150 });
     expect(f.onViewChange.mock.calls.map(([v]) => v.zoom)).toEqual([1.2, 1.2]);
   });
+
+  it("Shift+ホイールと横スクロールは倍率を変えずに左右へ移動する", () => {
+    const f = setup({ width: 2000, height: 1000, view: { zoom: 1, offsetX: 0, offsetY: 0 } });
+    fireEvent.wheel(f.pane, { deltaX: 100 });
+    fireEvent.wheel(f.pane, { deltaY: -100, shiftKey: true });
+    fireEvent.wheel(f.pane, { deltaX: 30, deltaY: 5 });
+    expect(f.onViewChange.mock.calls.map(([v]) => [v.zoom, v.offsetX, v.offsetY])).toEqual([
+      [1, -100, 0],
+      [1, 100, 0],
+      [1, -30, 0],
+    ]);
+  });
+
+  it("ホイールの倍率は移動量に応じ、1 回は 1 段まで", () => {
+    const f = setup({ width: 2000, height: 1000, view: { zoom: 1, offsetX: 0, offsetY: 0 } });
+    fireEvent.wheel(f.pane, { deltaY: -50 });
+    fireEvent.wheel(f.pane, { deltaY: -1000 });
+    fireEvent.wheel(f.pane, { deltaY: -10, ctrlKey: true });
+    const zooms = f.onViewChange.mock.calls.map(([v]) => v.zoom);
+    expect(zooms[0]).toBeCloseTo(Math.sqrt(1.2));
+    expect(zooms[1]).toBeCloseTo(1.2);
+    expect(zooms[2]).toBeCloseTo(Math.exp(0.1));
+  });
 });
