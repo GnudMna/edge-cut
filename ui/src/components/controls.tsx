@@ -113,7 +113,9 @@ export function NumberField({ value, min, max, onCommit, disabled, label, unit, 
             e.currentTarget.blur();
           } else if (e.key === "ArrowUp" || e.key === "ArrowDown") {
             e.preventDefault();
-            const next = clamp(value + (arrowStep(e.key, e.shiftKey) ?? 0), min, max);
+            // 入力途中の値を基準にする (解釈できなければ現在の値)
+            const base = commitNumber(e.currentTarget.value, value, min, max);
+            const next = clamp(base + (arrowStep(e.key, e.shiftKey) ?? 0), min, max);
             setText(String(next));
             if (next !== value) onCommit(next);
           }

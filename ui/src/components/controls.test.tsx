@@ -90,6 +90,29 @@ describe("NumberField", () => {
     expect(f.input.value).toBe(String(expected));
   });
 
+  it.each([
+    ["50", "ArrowUp", false, 51],
+    ["50", "ArrowDown", true, 40],
+    ["999", "ArrowDown", false, 99],
+    ["abc", "ArrowUp", false, 11],
+  ])("入力途中の %s で %s (Shift: %s) を押すと %i を確定する", (text, key, shiftKey, expected) => {
+    const f = setup();
+    f.focus();
+    f.type(text);
+    f.press(key, shiftKey);
+    expect(f.onCommit.mock.calls).toEqual([[expected]]);
+    expect(f.input.value).toBe(String(expected));
+  });
+
+  it("入力途中の値を増減して現在の値になる場合は確定しない", () => {
+    const f = setup();
+    f.focus();
+    f.type("11");
+    f.press("ArrowDown");
+    expect(f.onCommit).not.toHaveBeenCalled();
+    expect(f.input.value).toBe("10");
+  });
+
   it("入力中に外から値が変わっても入力途中の文字列を保つ", () => {
     const f = setup();
     f.focus();
