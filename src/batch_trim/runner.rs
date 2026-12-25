@@ -2,6 +2,7 @@
 //!
 //! ファイル単位の並列処理・キャンセル・集計を担う。
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::num::NonZeroUsize;
@@ -28,6 +29,8 @@ use crate::trim::{AspectFit, AspectRatio, AspectSkip, apply_trim, detect_trim_wi
 /// 複数画像をトリミングして `out_dir` へ保存する
 ///
 /// ファイル単位で最大 `BATCH_MAX_CONCURRENCY` 枚を並列に処理する
+/// 出力名が重なりうる入力 (拡張子を除くファイル名が同じもの) は並列にせず、パス順に 1 枚ずつ処理する
+/// そのため連番の割り当ては、処理の完了順や `paths` の並びに依存しない
 /// 同時に処理するファイルの見積もりメモリの合計は `BATCH_MEMORY_BUDGET_BYTES` までに抑える
 /// 各ファイルの処理開始前にキャンセルフラグを確認し、処理中のファイルは完了まで続ける
 /// 出力パスが既存ファイルと衝突する場合は連番サフィックスで回避する
@@ -60,7 +63,7 @@ pub fn run_batch_trim(
 
 /// 並列数を指定して一括トリミングを行う
 ///
-/// ワーカーは共有インデックスから次のファイルを取り出して処理し、結果をチャネルで返す
+/// ワーカーは `group_by_output_name` のまとまりを 1 つずつ取り出して処理し、結果をチャネルで返す
 /// 集計と `on_progress` の呼び出しは呼び出し元スレッドで行う
 /// 並列数が 1 のときはスレッドを起こさず呼び出し元スレッドで逐次処理する
 /// 各ファイルはデコード前に見積もったメモリを `MemoryBudget` から確保してから処理する
@@ -117,9 +120,10 @@ pub(super) fn run_batch_with(
     process: impl Fn(&Path) -> Result<SavedFile, BatchFileError> + Sync,
 ) -> BatchTrimResult {
     let total = paths.len();
-    let workers = workers.clamp(1, total.max(1));
+    let groups = group_by_output_name(paths);
+    let workers = workers.clamp(1, groups.len().max(1));
     let queue = JobQueue {
-        paths,
+        groups: &groups,
         cancel,
         next: AtomicUsize::new(0),
         skipped: AtomicBool::new(false),
@@ -127,9 +131,14 @@ pub(super) fn run_batch_with(
     let mut tally = Tally::default();
 
     if workers == 1 {
-        while let Some((index, path)) = queue.claim() {
-            tally.record(index, process_guarded(&process, path));
-            on_progress(tally.processed(), total);
+        while let Some(group) = queue.claim() {
+            for &index in group {
+                if queue.stop_if_cancelled() {
+                    break;
+                }
+                tally.record(index, process_guarded(&process, &paths[index]));
+                on_progress(tally.processed(), total);
+            }
         }
     } else {
         thread::scope(|s| {
@@ -139,9 +148,15 @@ pub(super) fn run_batch_with(
                 let queue = &queue;
                 let process = &process;
                 s.spawn(move || {
-                    while let Some((index, path)) = queue.claim() {
-                        if tx.send((index, process_guarded(process, path))).is_err() {
-                            break;
+                    while let Some(group) = queue.claim() {
+                        for &index in group {
+                            if queue.stop_if_cancelled() {
+                                return;
+                            }
+                            let result = process_guarded(process, &paths[index]);
+                            if tx.send((index, result)).is_err() {
+                                return;
+                            }
                         }
                     }
                 });
@@ -183,30 +198,66 @@ fn label_by_input(paths: &[PathBuf], mut entries: Vec<(usize, String)>) -> Vec<S
         .collect()
 }
 
+/// 出力名が重なりうる入力をまとめる
+///
+/// 出力名は拡張子を除くファイル名から決まるため、それが同じ入力を 1 つのまとまりにする
+/// Windows のファイル名は大文字小文字を区別しないため、小文字にそろえて比べる
+/// 拡張子が違って実際には重ならない組 (出力形式が `Original` のとき) もまとめる
+///
+/// # Arguments
+/// * `paths` - 入力ファイルパス列
+///
+/// # Returns
+/// * `Vec<Vec<usize>>` - `paths` のインデックスのまとまり。まとまりは最初の入力の順、中身はパス順
+fn group_by_output_name(paths: &[PathBuf]) -> Vec<Vec<usize>> {
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    let mut positions: HashMap<String, usize> = HashMap::new();
+    for (index, path) in paths.iter().enumerate() {
+        match positions.entry(trimmed_file_stem(path).to_lowercase()) {
+            Entry::Occupied(entry) => groups[*entry.get()].push(index),
+            Entry::Vacant(entry) => {
+                entry.insert(groups.len());
+                groups.push(vec![index]);
+            }
+        }
+    }
+    // ファイル選択の並びは操作によって変わるため、まとまりの中はパス順にする
+    for group in &mut groups {
+        group.sort_by(|&a, &b| paths[a].cmp(&paths[b]));
+    }
+    groups
+}
+
 /// ワーカー間で共有する未着手ファイルの払い出し口
 struct JobQueue<'a> {
-    /// 入力ファイルパス列
-    paths: &'a [PathBuf],
+    /// `group_by_output_name` でまとめた入力のインデックス
+    groups: &'a [Vec<usize>],
     /// キャンセルフラグ
     cancel: &'a AtomicBool,
-    /// 次に払い出すインデックス
+    /// 次に払い出すまとまりの位置
     next: AtomicUsize,
     /// キャンセルにより未着手のファイルを残したか
     skipped: AtomicBool,
 }
 
 impl<'a> JobQueue<'a> {
-    /// 次に処理するファイルを `(インデックス, パス)` で払い出す
+    /// 次に処理するまとまりを払い出す
     ///
-    /// 全件払い出し済み、またはキャンセル済みの場合は `None` を返す
-    fn claim(&self) -> Option<(usize, &'a Path)> {
-        let index = self.next.fetch_add(1, Ordering::Relaxed);
-        let path = self.paths.get(index)?;
-        if self.cancel.load(Ordering::Relaxed) {
+    /// 全件払い出し済みの場合は `None` を返す
+    fn claim(&self) -> Option<&'a [usize]> {
+        let position = self.next.fetch_add(1, Ordering::Relaxed);
+        self.groups.get(position).map(Vec::as_slice)
+    }
+
+    /// キャンセル済みかを返し、キャンセル済みなら未着手のファイルを残したと記録する
+    ///
+    /// ファイルの処理を始める直前に呼ぶ
+    fn stop_if_cancelled(&self) -> bool {
+        let cancelled = self.cancel.load(Ordering::Relaxed);
+        if cancelled {
             self.skipped.store(true, Ordering::Relaxed);
-            return None;
         }
-        Some((index, path))
+        cancelled
     }
 }
 

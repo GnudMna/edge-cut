@@ -1,5 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::runner::{
@@ -488,6 +489,88 @@ fn batch_parallel_avoids_collisions_between_workers() {
     assert!(out.join("same_trimmed.png").is_file());
     for n in 2..=4 {
         assert!(out.join(format!("same_trimmed_{n}.png")).is_file());
+    }
+}
+
+/// 出力名が重なる入力は、渡した順や処理時間に関係なくパス順に保存すること
+///
+/// 拡張子だけが違う入力を PNG へ変換し、上書きの有無の両方で確認する
+#[test]
+fn batch_numbers_colliding_outputs_in_path_order() {
+    let ws = TempDir::new();
+    let green = [0, 128, 0, 255];
+    let red = [255, 0, 0, 255];
+    // パス順で先の `a.bmp` を大きくして、並列なら後に終わるようにする
+    let bmp = ws.path("a.bmp");
+    bordered_rgba(1200, 900, 2, [255, 255, 255, 255], green)
+        .save(&bmp)
+        .expect("write bmp");
+    let tif = ws.path("a.tif");
+    bordered_rgba(12, 8, 2, [255, 255, 255, 255], red)
+        .save(&tif)
+        .expect("write tif");
+    let inputs = [tif, bmp];
+
+    for overwrite in [false, true] {
+        let out = ws.path(&format!("out_{overwrite}"));
+        fs::create_dir_all(&out).expect("out dir");
+        let params = BatchTrimParams {
+            format: OutputFormat::Png,
+            save_options: SaveOptions {
+                overwrite,
+                ..SaveOptions::default()
+            },
+            ..default_params()
+        };
+        let cancel = AtomicBool::new(false);
+        let result = run_batch_trim_with_workers(&inputs, &out, params, &cancel, |_, _| {}, 4);
+
+        assert_eq!(result.saved, 2, "{:?}", result.errors);
+        // 連番なしの名前は常に `a.bmp` の出力になる
+        for (name, color) in [("a_trimmed.png", green), ("a_trimmed_2.png", red)] {
+            let saved = image::open(out.join(name)).expect("open").to_rgba8();
+            assert_eq!(
+                saved.get_pixel(0, 0).0,
+                color,
+                "overwrite={overwrite} {name}"
+            );
+        }
+    }
+}
+
+/// 同名の入力の処理中にキャンセルした場合は、残りの同名の入力を処理しないこと
+///
+/// 別名の入力を加えてまとまりを 2 つにし、並列の場合も複数のワーカーで処理する
+#[test]
+fn batch_cancel_stops_within_same_name_inputs() {
+    let inputs: Vec<PathBuf> = ["a.bmp", "a.jpg", "a.png", "b.png"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+
+    for workers in [1, 4] {
+        let cancel = AtomicBool::new(false);
+        let processed = Mutex::new(Vec::new());
+        let result = run_batch_with(
+            &inputs,
+            Path::new("out"),
+            &cancel,
+            |_, _| {},
+            workers,
+            |path| {
+                processed.lock().expect("lock").push(path.to_path_buf());
+                cancel.store(true, Ordering::Relaxed);
+                Ok(SavedFile::default())
+            },
+        );
+
+        assert!(result.cancelled);
+        // `a` のまとまりは先頭の 1 件で打ち切る
+        // 並列の場合は、キャンセル前に着手した `b.png` も処理されることがある
+        let processed = processed.into_inner().expect("lock");
+        assert_eq!(result.saved, processed.len());
+        assert!(!processed.contains(&inputs[1]), "workers={workers}");
+        assert!(!processed.contains(&inputs[2]), "workers={workers}");
     }
 }
 
