@@ -48,6 +48,8 @@ pub(in crate::app) struct TrimWorkerState {
     pub refresh_orig_tex: bool,
     /// 次回完了後に自動保存するか
     pub auto_save_after: bool,
+    /// アスペクト比の未適用を表示する前のステータスと、表示した文
+    pub aspect_notice: Option<(String, &'static str)>,
 }
 
 impl TrimWorkerState {
@@ -62,6 +64,7 @@ impl TrimWorkerState {
             debounce_until: None,
             refresh_orig_tex: false,
             auto_save_after: false,
+            aspect_notice: None,
         }
     }
 
