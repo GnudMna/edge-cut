@@ -131,6 +131,17 @@ pub const WEBP_QUALITY_MIN: u8 = 1;
 /// この値のときだけロスレスで保存する
 pub const WEBP_QUALITY_MAX: u8 = 100;
 
+/// GIF 保存時の減色の速度の既定値
+///
+/// 大きいほど速く保存できるが、色の再現が粗くなることがある
+pub const GIF_SPEED_DEFAULT: u8 = 10;
+
+/// GIF 保存時の減色の速度の最小値 (最も高画質で最も遅い)
+pub const GIF_SPEED_MIN: u8 = 1;
+
+/// GIF 保存時の減色の速度の最大値 (最も速い)
+pub const GIF_SPEED_MAX: u8 = 30;
+
 /// JPEG 保存時に透過ピクセルを合成する背景色 (RGB)
 pub const JPEG_FLATTEN_BACKGROUND: [u8; 3] = [255, 255, 255];
 
@@ -247,6 +258,14 @@ mod tests {
         assert!(WEBP_QUALITY_MIN >= 1);
         assert!(WEBP_QUALITY_MAX <= 100);
         assert!((WEBP_QUALITY_MIN..WEBP_QUALITY_MAX).contains(&WEBP_QUALITY_DEFAULT));
+    }
+
+    /// GIF の速度の既定値が有効範囲内で、範囲がエンコーダの許容範囲 (1–30) に収まること
+    #[test]
+    fn gif_speed_is_in_valid_range() {
+        assert!(GIF_SPEED_MIN >= 1);
+        assert!(GIF_SPEED_MAX <= 30);
+        assert!((GIF_SPEED_MIN..=GIF_SPEED_MAX).contains(&GIF_SPEED_DEFAULT));
     }
 
     /// 画像読み込み上限が正の値であること

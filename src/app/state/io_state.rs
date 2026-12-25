@@ -174,6 +174,8 @@ pub(in crate::app) struct AutoSaveKey {
     pub jpeg_quality: u8,
     /// WebP のエンコード品質
     pub webp_quality: u8,
+    /// GIF の減色の速度
+    pub gif_speed: u8,
     /// 同名の既存ファイルを上書きするか
     pub overwrite: bool,
     /// 保存先ディレクトリ

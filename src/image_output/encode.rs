@@ -1,11 +1,12 @@
 //! 保存形式に合わせた画像のエンコード
 //!
 //! JPEG の透過合成、エンコーダ非対応のカラータイプの変換、ICC プロファイルと解像度の再埋め込み、
-//! WebP のロスレス / ロッシーの切り替えを担う。
+//! WebP のロスレス / ロッシーの切り替え、GIF の減色の速度の指定を担う。
 
 use std::borrow::Cow;
 use std::io::Cursor;
 
+use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
 use image::codecs::png::PngEncoder;
 use image::codecs::tiff::TiffEncoder;
@@ -27,6 +28,7 @@ use crate::dpi::{Dpi, embed_png, embed_tiff};
 /// 画像を指定形式でメモリ上にエンコードする
 ///
 /// ICC プロファイルを埋め込める形式はエンコーダを直接生成して設定する
+/// GIF は減色の速度を指定するためにエンコーダを直接生成し、プロファイルは破棄する
 /// それ以外の形式は `DynamicImage::write_to` に任せ、プロファイルは破棄する
 /// 解像度は JPEG ではエンコーダへ設定し、PNG / TIFF ではエンコード後のバイト列へ書き足す
 pub(super) fn encode_image(
@@ -70,6 +72,11 @@ pub(super) fn encode_image(
                 let icc = icc_profile.filter(|icc| icc_matches_color(icc, &img));
                 return encode_lossy(&img, icc, quality);
             }
+        }
+        // `write_to` は最も遅い速度 1 に固定されるため、速度を指定してエンコードする
+        ImageFormat::Gif => {
+            let speed = i32::from(options.clamped_gif_speed());
+            img.write_with_encoder(GifEncoder::new_with_speed(&mut cursor, speed))?;
         }
         _ => img.write_to(&mut cursor, format)?,
     }

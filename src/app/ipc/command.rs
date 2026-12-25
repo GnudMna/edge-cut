@@ -144,6 +144,7 @@ pub(in crate::app) struct OutputPatch {
     pub format: Option<OutputFormat>,
     pub jpeg_quality: Option<u8>,
     pub webp_quality: Option<u8>,
+    pub gif_speed: Option<u8>,
     pub overwrite_output: Option<bool>,
 }
 
@@ -348,6 +349,9 @@ impl App {
         }
         if let Some(q) = patch.webp_quality {
             self.prefs.webp_quality = q;
+        }
+        if let Some(speed) = patch.gif_speed {
+            self.prefs.gif_speed = speed;
         }
         if let Some(overwrite) = patch.overwrite_output {
             self.prefs.overwrite_output = overwrite;

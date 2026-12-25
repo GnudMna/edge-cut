@@ -5,8 +5,8 @@ use image::{ColorType, DynamicImage, ImageFormat, Luma, LumaA, Rgba, RgbaImage};
 
 use super::*;
 use crate::consts::{
-    JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, WEBP_QUALITY_DEFAULT,
-    WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
+    GIF_SPEED_DEFAULT, GIF_SPEED_MAX, GIF_SPEED_MIN, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX,
+    JPEG_QUALITY_MIN, WEBP_QUALITY_DEFAULT, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
 };
 use crate::dpi::Dpi;
 use crate::image_load::open_image_with_icc;
@@ -139,11 +139,49 @@ fn save_image_with_applies_webp_quality() {
     assert_ne!(lossy.to_rgba8(), noisy);
 }
 
+/// GIF の速度が出力に反映され、範囲外の値は丸められること
+#[test]
+fn save_image_with_applies_gif_speed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // 256 色を超える画像にして減色を起こす
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_fn(64, 64, |x, y| {
+        Rgba([
+            u8::try_from(x * 4).unwrap(),
+            u8::try_from(y * 4).unwrap(),
+            u8::try_from((x * y) % 256).unwrap(),
+            255,
+        ])
+    }));
+    let bytes_at = |speed: u8| {
+        let path = dir.join(format!("s{speed}.gif"));
+        save_image_with(
+            &img,
+            None,
+            None,
+            &path,
+            SaveOptions {
+                gif_speed: speed,
+                ..SaveOptions::default()
+            },
+        )
+        .expect("GIF 保存");
+        fs::read(path).expect("再読み込み")
+    };
+
+    // 速度で減色結果が変わる
+    assert_ne!(bytes_at(GIF_SPEED_MIN), bytes_at(GIF_SPEED_MAX));
+    // 範囲外の値は有効範囲の端と同じ結果になる
+    assert_eq!(bytes_at(0), bytes_at(GIF_SPEED_MIN));
+    assert_eq!(bytes_at(200), bytes_at(GIF_SPEED_MAX));
+}
+
 /// 既定のオプションが各品質の既定値で、`save_image` と同じ出力になること
 #[test]
 fn save_options_default_matches_save_image() {
     assert_eq!(SaveOptions::default().jpeg_quality, JPEG_QUALITY_DEFAULT);
     assert_eq!(SaveOptions::default().webp_quality, WEBP_QUALITY_DEFAULT);
+    assert_eq!(SaveOptions::default().gif_speed, GIF_SPEED_DEFAULT);
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();

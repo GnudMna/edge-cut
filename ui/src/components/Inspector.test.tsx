@@ -146,20 +146,22 @@ describe("Inspector の設定操作", () => {
   it.each([
     ["JPEG 品質", "jpegQuality"],
     ["WebP 品質", "webpQuality"],
+    ["GIF 速度", "gifSpeed"],
   ])("%sはドラッグ中には送らず、離したときに送る", (name, key) => {
     open();
     const range = screen.getByRole("slider", { name });
     fireEvent.pointerDown(range);
-    fireEvent.change(range, { target: { value: "50" } });
+    fireEvent.change(range, { target: { value: "20" } });
     expect(commands()).toEqual([]);
     fireEvent.pointerUp(range);
-    expect(commands()).toEqual([output({ [key]: 50 })]);
+    expect(commands()).toEqual([output({ [key]: 20 })]);
   });
 
   it("出力形式に関係ない品質は表示しない", () => {
     open({ outputFormat: "Png" });
     expect(screen.queryByRole("slider", { name: "JPEG 品質" })).toBeNull();
     expect(screen.queryByRole("slider", { name: "WebP 品質" })).toBeNull();
+    expect(screen.queryByRole("slider", { name: "GIF 速度" })).toBeNull();
   });
 
   it("スポイトの開始と背景色の自動検出への復帰を送る", () => {

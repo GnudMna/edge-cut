@@ -92,6 +92,7 @@ impl App {
         SaveOptions {
             jpeg_quality: self.prefs.jpeg_quality,
             webp_quality: self.prefs.webp_quality,
+            gif_speed: self.prefs.gif_speed,
             overwrite: self.prefs.overwrite_output,
         }
     }
@@ -119,6 +120,7 @@ impl App {
             format,
             jpeg_quality: self.prefs.jpeg_quality,
             webp_quality: self.prefs.webp_quality,
+            gif_speed: self.prefs.gif_speed,
             overwrite: self.prefs.overwrite_output,
             dir: dir.clone(),
         };

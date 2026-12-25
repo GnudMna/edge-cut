@@ -458,7 +458,7 @@ function AspectControls({ s }: { s: Snapshot }) {
 // ======================================================================
 function OutputControls({ s }: { s: Snapshot }) {
   const p = s.prefs;
-  const { jpeg: showJpeg, webp: showWebp } = qualityControls(p.outputFormat);
+  const { jpeg: showJpeg, webp: showWebp, gif: showGif } = qualityControls(p.outputFormat);
   return (
     <>
       <div className="field">
@@ -499,6 +499,16 @@ function OutputControls({ s }: { s: Snapshot }) {
           hint="WebP で保存するときの品質。100 のときだけロスレスで保存する"
           onChange={(v, live) => !live && send({ type: "setOutput", patch: { webpQuality: v } })}
           accessory={p.webpQuality >= s.limits.webpQuality[1] ? <span className="badge">ロスレス</span> : undefined}
+        />
+      )}
+      {showGif && (
+        <Slider
+          label="GIF 速度"
+          value={p.gifSpeed}
+          min={s.limits.gifSpeed[0]}
+          max={s.limits.gifSpeed[1]}
+          hint="GIF で保存するときの減色の速さ。大きいほど速く保存できるが、色の再現が粗くなることがある"
+          onChange={(v, live) => !live && send({ type: "setOutput", patch: { gifSpeed: v } })}
         />
       )}
       <div className="field">

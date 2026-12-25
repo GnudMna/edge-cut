@@ -32,6 +32,7 @@ export interface Prefs {
   outputFormat: OutputFormat;
   jpegQuality: number;
   webpQuality: number;
+  gifSpeed: number;
   overwriteOutput: boolean;
   autoSave: boolean;
   autoSaveDir: string;
@@ -99,6 +100,7 @@ export interface Snapshot {
     aspectPart: [number, number];
     jpegQuality: [number, number];
     webpQuality: [number, number];
+    gifSpeed: [number, number];
     panelWidth: [number, number];
   };
 }
@@ -123,6 +125,7 @@ export interface OutputPatch {
   format?: OutputFormat;
   jpegQuality?: number;
   webpQuality?: number;
+  gifSpeed?: number;
   overwriteOutput?: boolean;
 }
 

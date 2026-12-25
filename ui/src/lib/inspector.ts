@@ -47,10 +47,11 @@ export function marginPatch(margins: Sides<number>, side: SideKey, value: number
 }
 
 /** 出力形式に応じて表示する品質スライダー (`Original` は両方) */
-export function qualityControls(format: OutputFormat): { jpeg: boolean; webp: boolean } {
+export function qualityControls(format: OutputFormat): { jpeg: boolean; webp: boolean; gif: boolean } {
   return {
     jpeg: format === "Jpeg" || format === "Original",
     webp: format === "Webp" || format === "Original",
+    gif: format === "Gif" || format === "Original",
   };
 }
 

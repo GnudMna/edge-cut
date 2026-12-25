@@ -14,8 +14,8 @@ use super::format::{OutputFormat, sniff_format};
 use super::path::trimmed_file_stem;
 use super::temp_file::TempFile;
 use crate::consts::{
-    JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, OUTPUT_SUFFIX_MAX,
-    WEBP_QUALITY_DEFAULT, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
+    GIF_SPEED_DEFAULT, GIF_SPEED_MAX, GIF_SPEED_MIN, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX,
+    JPEG_QUALITY_MIN, OUTPUT_SUFFIX_MAX, WEBP_QUALITY_DEFAULT, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
 };
 use crate::dpi::Dpi;
 
@@ -25,7 +25,7 @@ use crate::dpi::Dpi;
 /// 保存時のエンコード設定
 ///
 /// `Default` は既定値 (JPEG 品質 `JPEG_QUALITY_DEFAULT`、WebP 品質 `WEBP_QUALITY_DEFAULT`、
-/// 既存ファイルは上書きしない) を表す
+/// GIF の速度 `GIF_SPEED_DEFAULT`、既存ファイルは上書きしない) を表す
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaveOptions {
     /// JPEG のエンコード品質。`JPEG_QUALITY_MIN` 〜 `JPEG_QUALITY_MAX` に丸めて使う
@@ -34,6 +34,10 @@ pub struct SaveOptions {
     ///
     /// `WEBP_QUALITY_MAX` のときだけロスレスで保存する
     pub webp_quality: u8,
+    /// GIF の減色の速度。`GIF_SPEED_MIN` 〜 `GIF_SPEED_MAX` に丸めて使う
+    ///
+    /// 大きいほど速いが、色の再現が粗くなることがある
+    pub gif_speed: u8,
     /// 同名の既存ファイルを連番で避けず上書きする
     ///
     /// `save_image_unique_with` と `save_trimmed_output_with` だけが参照する
@@ -45,6 +49,7 @@ impl Default for SaveOptions {
         Self {
             jpeg_quality: JPEG_QUALITY_DEFAULT,
             webp_quality: WEBP_QUALITY_DEFAULT,
+            gif_speed: GIF_SPEED_DEFAULT,
             overwrite: false,
         }
     }
@@ -59,6 +64,11 @@ impl SaveOptions {
     /// WebP 品質を有効範囲に丸めた値
     pub(super) fn clamped_webp_quality(self) -> u8 {
         self.webp_quality.clamp(WEBP_QUALITY_MIN, WEBP_QUALITY_MAX)
+    }
+
+    /// GIF の速度を有効範囲に丸めた値
+    pub(super) fn clamped_gif_speed(self) -> u8 {
+        self.gif_speed.clamp(GIF_SPEED_MIN, GIF_SPEED_MAX)
     }
 }
 
@@ -91,6 +101,7 @@ pub fn save_image(
 /// 形式は拡張子から判定する。JPEG は透過を `JPEG_FLATTEN_BACKGROUND` に合成して
 /// RGB 化し、品質 `options.jpeg_quality` でエンコードする
 /// WebP は品質 `options.webp_quality` でエンコードし、最大値のときだけロスレスにする
+/// GIF は速度 `options.gif_speed` で減色する
 /// ICC プロファイルは PNG / JPEG / TIFF / WebP に埋め込む。BMP / GIF など非対応の形式や、
 /// プロファイルの色空間が出力画像と合わない場合は埋め込まない
 /// 解像度は PNG / JPEG / TIFF に書き込む。それ以外の形式では書き込まない
