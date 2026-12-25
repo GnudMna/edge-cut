@@ -143,11 +143,11 @@ fn build_webview(
         })
         .with_url(protocol::UPDATER_URL)
         .with_ipc_handler(move |request| {
-            if request.uri().to_string().starts_with(protocol::ORIGIN) {
+            if protocol::is_ui_origin(&request.uri().to_string()) {
                 let _ = ipc_proxy.send_event(UserEvent::Ipc(request.into_body()));
             }
         })
-        .with_navigation_handler(|url| url.starts_with(protocol::ORIGIN))
+        .with_navigation_handler(|url| protocol::is_ui_origin(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
         .with_devtools(cfg!(debug_assertions))

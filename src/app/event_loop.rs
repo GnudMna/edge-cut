@@ -253,13 +253,6 @@ fn resize_direction(edge: ResizeEdge) -> ResizeDirection {
     }
 }
 
-/// UI のオリジンの URL か
-///
-/// UI 以外からのコマンドと UI 以外への遷移を弾くために使う
-fn is_ui_origin(url: &str) -> bool {
-    url.starts_with(protocol::ORIGIN)
-}
-
 /// 読み込み前の `WebView` の背景色を決める
 ///
 /// # Arguments
@@ -402,7 +395,7 @@ fn build_webview(
         .with_url(protocol::START_URL)
         .with_background_color(background)
         .with_ipc_handler(move |request| {
-            if is_ui_origin(&request.uri().to_string()) {
+            if protocol::is_ui_origin(&request.uri().to_string()) {
                 let _ = ipc_proxy.send_event(UserEvent::Ipc(request.into_body()));
             }
         })
@@ -410,7 +403,7 @@ fn build_webview(
             let _ = drop_proxy.send_event(UserEvent::DragDrop(event));
             true
         })
-        .with_navigation_handler(|url| is_ui_origin(&url))
+        .with_navigation_handler(|url| protocol::is_ui_origin(&url))
         .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
         .with_download_started_handler(|_, _| false)
         .with_devtools(cfg!(debug_assertions))
@@ -710,16 +703,6 @@ mod tests {
     // ======================================================================
     // UI との境界
     // ======================================================================
-    /// UI のオリジンの URL だけを受け付けること
-    #[test]
-    fn only_ui_origin_is_accepted() {
-        assert!(is_ui_origin(protocol::START_URL));
-        assert!(is_ui_origin(&format!("{}extra/path", protocol::ORIGIN)));
-        assert!(!is_ui_origin("https://example.com/"));
-        assert!(!is_ui_origin("file:///C:/Windows/win.ini"));
-        assert!(!is_ui_origin(""));
-    }
-
     /// 画面状態を UI の受信関数を呼ぶスクリプトにすること
     #[test]
     fn snapshot_script_calls_receive_when_bridge_exists() {

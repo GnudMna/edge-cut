@@ -13,7 +13,7 @@ use wry::http::{Request, Response, StatusCode, header};
 pub(super) const SCHEME: &str = "edgecut";
 
 /// UI のオリジン (`WebView2` はカスタムプロトコルを `http://{名前}.localhost` として扱う)
-pub(super) const ORIGIN: &str = "http://edgecut.localhost";
+const ORIGIN: &str = "http://edgecut.localhost";
 
 /// 起動時に開くページ
 pub(super) const START_URL: &str = "http://edgecut.localhost/index.html";
@@ -26,6 +26,19 @@ const PREVIEW_PREFIX: &str = "/preview/";
 
 // build.rs が生成する。`UI_ASSETS: &[(&str, &str, &[u8])]` (パス, MIME タイプ, 内容)
 include!(concat!(env!("OUT_DIR"), "/ui_assets.rs"));
+
+// ======================================================================
+// UI との境界
+// ======================================================================
+/// UI のオリジンの URL か
+///
+/// UI 以外からのコマンドと UI 以外への遷移を弾くために使う。前方一致だけでは
+/// `http://edgecut.localhost.example.com/` のような別のホストも通るため、オリジンの直後が
+/// パスの区切りであることも確かめる
+pub(super) fn is_ui_origin(url: &str) -> bool {
+    url.strip_prefix(ORIGIN)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
 
 // ======================================================================
 // プレビュー画像の共有
@@ -190,5 +203,22 @@ mod tests {
         assert_eq!(get(&slot, "/preview/x").status(), StatusCode::NOT_FOUND);
         slot.set(4, None);
         assert_eq!(slot.id(), None);
+    }
+
+    /// UI のオリジンの URL だけを受け付けること
+    #[test]
+    fn only_ui_origin_is_accepted() {
+        assert!(is_ui_origin(START_URL));
+        assert!(is_ui_origin(UPDATER_URL));
+        assert!(is_ui_origin(&format!("{ORIGIN}/extra/path")));
+        // オリジンで始まるだけの別のホスト・ポート・認証情報付きの URL
+        assert!(!is_ui_origin("http://edgecut.localhost.example.com/"));
+        assert!(!is_ui_origin("http://edgecut.localhostextra/path"));
+        assert!(!is_ui_origin("http://edgecut.localhost:8080/"));
+        assert!(!is_ui_origin("http://edgecut.localhost@example.com/"));
+        // 無関係の URL
+        assert!(!is_ui_origin("https://example.com/"));
+        assert!(!is_ui_origin("file:///C:/Windows/win.ini"));
+        assert!(!is_ui_origin(""));
     }
 }
