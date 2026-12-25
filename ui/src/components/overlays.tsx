@@ -132,6 +132,16 @@ function topDialog(): Element | undefined {
   return Array.from(document.querySelectorAll(".dialog-backdrop > [role=dialog]")).pop();
 }
 
+/**
+ * 最前面のダイアログ以外を `inert` にして、Tab などで背後へ移れないようにする
+ *
+ * ダイアログと並ぶ要素 (画面の本体と下に重なるダイアログ) が対象。ダイアログが無ければすべて解除する
+ */
+function syncInert(container: Element) {
+  const top = topDialog()?.parentElement;
+  for (const child of container.children) child.toggleAttribute("inert", top !== undefined && child !== top);
+}
+
 /** ダイアログの主ボタン (無ければ先頭のボタン) にフォーカスする */
 function focusAction(dialog: Element) {
   // カンマ区切りのセレクタは文書順で一致するため、主ボタンを先に分けて探す
@@ -142,18 +152,22 @@ function focusAction(dialog: Element) {
 
 export function Dialog({ title, icon, tone = "default", children, actions, onClose, wide, focusKey }: DialogProps) {
   const ref = useRef<HTMLDivElement>(null);
+  // inert の中の要素はフォーカスできないため、フォーカスする処理より先に置く
+  useEffect(() => {
+    const container = ref.current?.parentElement?.parentElement;
+    if (!container) return;
+    syncInert(container);
+    return () => {
+      syncInert(container);
+      // 閉じたら、下に残るダイアログへフォーカスを戻す
+      const top = topDialog();
+      if (top && !top.contains(document.activeElement)) focusAction(top);
+    };
+  }, []);
   useEffect(() => {
     // 下に重なっている間はフォーカスを奪わない (上のダイアログを Enter で操作できるようにする)
     if (ref.current && ref.current === topDialog()) focusAction(ref.current);
   }, [focusKey]);
-  useEffect(
-    // 閉じたら、下に残るダイアログへフォーカスを戻す
-    () => () => {
-      const top = topDialog();
-      if (top && !top.contains(document.activeElement)) focusAction(top);
-    },
-    [],
-  );
   useEffect(() => {
     if (!onClose) return;
     const onKey = (e: KeyboardEvent) => {

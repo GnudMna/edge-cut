@@ -122,6 +122,34 @@ describe("Dialog", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("最前面のダイアログ以外を inert にし、閉じたら解除する", () => {
+    const view = (lower: boolean, upper: boolean) => (
+      <>
+        <main>背景</main>
+        {lower && (
+          <Dialog title="下" actions={null}>
+            本文
+          </Dialog>
+        )}
+        {upper && (
+          <Dialog title="上" actions={null}>
+            本文
+          </Dialog>
+        )}
+      </>
+    );
+    const isInert = (element: Element | null) => element?.hasAttribute("inert");
+    const backdrop = (name: string) => screen.getByRole("dialog", { name }).parentElement;
+    const { rerender } = render(view(true, true));
+    const background = screen.getByText("背景");
+
+    expect([isInert(background), isInert(backdrop("下")), isInert(backdrop("上"))]).toEqual([true, true, false]);
+    rerender(view(true, false));
+    expect([isInert(background), isInert(backdrop("下"))]).toEqual([true, false]);
+    rerender(view(false, false));
+    expect(isInert(background)).toBe(false);
+  });
+
   it("onClose が無ければ閉じるボタンを出さない", () => {
     setup();
     expect(screen.queryByRole("button", { name: "閉じる" })).toBeNull();
