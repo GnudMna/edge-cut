@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
-use crate::app::state::{App, DialogResult};
+use crate::app::state::{App, CloseConfirm, DialogResult};
 use crate::batch_trim::{BatchProgress, BatchTrimParams, BatchTrimResult, run_batch_trim};
 use crate::consts::SUPPORTED_IMAGE_EXTENSIONS;
 
@@ -203,6 +203,8 @@ impl App {
         if done {
             self.batch.running = false;
             self.batch.rx = None;
+            // 確認の対象がなくなるため取り下げる。残すと次の実行の開始直後に表示される
+            self.batch.close_confirm = CloseConfirm::None;
             // 完了を送信済みのスレッドはすぐ終わるため、ここで回収する
             if let Some(handle) = self.batch.handle.take() {
                 let _ = handle.join();
@@ -229,7 +231,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::{initial_output_dir, skipped_note};
-    use crate::app::state::App;
+    use crate::app::state::{App, CloseConfirm};
     use crate::batch_trim::{BatchProgress, BatchTrimResult};
 
     /// 前回の保存先があれば入力ファイルのフォルダより優先すること
@@ -320,6 +322,29 @@ mod tests {
             assert!(!app.batch.running);
             assert_eq!(app.batch.last_error_details, errors);
             assert_eq!(app.batch.errors_open, expect_open);
+        }
+    }
+
+    /// 終了確認の表示中に一括トリミングが終わると、確認を取り下げること
+    ///
+    /// 残ると次の一括トリミングの開始直後に、閉じる操作なしで確認が出る。異常終了でも同じ
+    #[test]
+    fn poll_batch_result_dismisses_close_confirm() {
+        for finished in [true, false] {
+            let mut app = App::default();
+            let (tx, rx) = mpsc::channel();
+            app.batch.rx = Some(rx);
+            app.batch.running = true;
+            app.batch.close_confirm = CloseConfirm::Asking;
+            if finished {
+                let result = BatchTrimResult::fatal(PathBuf::from("out"), "失敗");
+                tx.send(BatchProgress::Finished(result)).unwrap();
+            }
+            drop(tx);
+
+            app.poll_batch_result();
+
+            assert_eq!(app.batch.close_confirm, CloseConfirm::None);
         }
     }
 
