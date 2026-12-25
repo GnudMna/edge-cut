@@ -131,6 +131,17 @@ impl ClipboardWorkerHandle {
         self.job_tx.send(job).map_err(|e| e.0)
     }
 
+    /// ジョブを実行せず、受信側へ渡すハンドルを生成する
+    #[cfg(test)]
+    pub(super) fn capturing() -> (Self, mpsc::Receiver<ClipboardJob>) {
+        let (job_tx, job_rx) = mpsc::channel::<ClipboardJob>();
+        let handle = Self {
+            job_tx,
+            _thread: thread::spawn(|| {}),
+        };
+        (handle, job_rx)
+    }
+
     /// 終了済みのワーカーを模したハンドルを生成する
     #[cfg(test)]
     pub(super) fn terminated() -> Self {

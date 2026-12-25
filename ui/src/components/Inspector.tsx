@@ -321,7 +321,8 @@ function ColorEditor({ color }: { color: Rgba }) {
   useEffect(() => flush, [flush]);
 
   return (
-    <div className="color-editor">
+    // 入力欄の確定直後の保存に間に合うよう、フォーカスが外れたら待たずに送る
+    <div className="color-editor" onBlur={flush}>
       <div className="color-preview checker-sm">
         <span style={{ background: cssColor(draft) }} />
       </div>

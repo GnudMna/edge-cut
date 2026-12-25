@@ -27,7 +27,7 @@ pub(super) use self::io_state::{
 pub(super) use self::settings::{
     PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, PreviewMode, Settings, ThemeMode, WindowGeometry,
 };
-pub(super) use self::trim_state::{TrimPreview, TrimWorkerResult, TrimWorkerState};
+pub(super) use self::trim_state::{PendingOutput, TrimPreview, TrimWorkerResult, TrimWorkerState};
 pub(super) use self::update_state::{UpdateState, UpdateUiPhase, UpdateWorkerMsg};
 
 // ======================================================================

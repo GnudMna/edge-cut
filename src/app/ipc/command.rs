@@ -457,7 +457,7 @@ mod tests {
         });
         // ドラッグ中はデバウンスして待つ
         assert!(app.trim_worker.debounce_until.is_some());
-        assert!(!app.has_current_trim());
+        assert!(app.trim_worker.is_busy());
     }
 
     /// 画像が無いときはスポイトを始めないこと

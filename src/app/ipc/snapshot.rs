@@ -347,7 +347,7 @@ impl App {
                 saving: self.io.is_saving(),
                 loading: self.io.loading,
                 dialog: self.io.dialog_open,
-                can_output: self.has_current_trim(),
+                can_output: self.can_request_output(),
             },
             batch: BatchView {
                 running: self.batch.running,

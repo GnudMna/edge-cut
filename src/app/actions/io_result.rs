@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use image::DynamicImage;
 
-use crate::app::state::{App, IoMsg, SaveKind};
+use crate::app::state::{App, IoMsg, PendingOutput, SaveKind};
 use crate::dpi::Dpi;
 
 // ======================================================================
@@ -39,6 +39,8 @@ impl App {
         source_name: PathBuf,
     ) {
         self.image.prepare_for_load();
+        // 前の画像に対する保存・コピーの予約は引き継がない
+        self.trim_worker.pending_output = PendingOutput::default();
         self.status = status;
         self.image.original = Some(Arc::new(img));
         self.image.load_request_id = self.io.load_request_id;

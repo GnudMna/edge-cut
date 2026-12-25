@@ -27,6 +27,11 @@ impl App {
         if self.reject_file_work_while_updating() {
             return;
         }
+        // 数値欄の確定直後は再計算中になるため、要求を捨てずに完了後へ回す
+        if self.trim_worker.is_busy() {
+            self.trim_worker.pending_output.save = true;
+            return;
+        }
         let Some((original, info)) = self.current_trim_target() else {
             return;
         };
@@ -301,7 +306,7 @@ mod tests {
     use crate::app::actions::test_helpers::{
         make_test_image, poll_io_until, poll_trim_until_idle, trimmed_image_state,
     };
-    use crate::app::state::{App, ImageState, SaveKind, Settings, UpdateUiPhase};
+    use crate::app::state::{App, ImageState, PendingOutput, SaveKind, Settings, UpdateUiPhase};
     use crate::image_output::OutputFormat;
     use crate::trim::TrimInfo;
 
@@ -645,6 +650,53 @@ mod tests {
         let done = poll_io_until(&mut app, |a| a.status.contains("自動保存"));
         assert!(done, "status = {}", app.status);
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
+    }
+
+    /// 再計算中に要求した保存は、完了後に保存ダイアログを開く段階へ進むこと
+    #[test]
+    fn save_image_waits_for_pending_trim() {
+        let mut app = App {
+            image: trimmed_image_state(),
+            ..App::default()
+        };
+        // 実際のダイアログを開かないよう表示中にしておき、到達はステータスで確かめる
+        app.io.dialog_open = true;
+        app.status = "初期".into();
+        app.prefs.tolerance = 1;
+        app.schedule_trim(false, false, false);
+
+        app.save_image();
+        assert!(app.trim_worker.pending_output.save);
+        assert_eq!(app.status, "初期");
+
+        assert!(poll_trim_until_idle(&mut app));
+        assert_eq!(app.trim_worker.pending_output, PendingOutput::default());
+        assert_eq!(app.status, "ファイルダイアログを表示中です");
+    }
+
+    /// 保存の予約は、別の画像を読み込んだら取り消すこと
+    #[test]
+    fn pending_save_is_dropped_by_new_image() {
+        let mut app = App {
+            image: trimmed_image_state(),
+            ..App::default()
+        };
+        app.io.dialog_open = true;
+        app.prefs.tolerance = 1;
+        app.schedule_trim(true, false, false);
+        app.save_image();
+
+        app.set_original_image(
+            make_test_image(),
+            None,
+            None,
+            "新しい画像".into(),
+            "b.png".into(),
+        );
+
+        assert_eq!(app.trim_worker.pending_output, PendingOutput::default());
+        assert!(poll_trim_until_idle(&mut app));
+        assert_ne!(app.status, "ファイルダイアログを表示中です");
     }
 
     /// 同じ結果で自動保存を繰り返し要求しても、連番ファイルを増やさないこと

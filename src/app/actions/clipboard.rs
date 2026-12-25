@@ -33,10 +33,14 @@ impl App {
 
     /// トリミング後の画像をバックグラウンドでクリップボードへコピーする
     ///
-    /// 完了後は `poll_io` でステータスを更新する
+    /// 再計算中なら完了後の結果をコピーする。完了後は `poll_io` でステータスを更新する
     ///
     /// # Arguments
     pub(in crate::app) fn copy_trimmed_to_clipboard(&mut self) {
+        if self.trim_worker.is_busy() {
+            self.trim_worker.pending_output.copy = true;
+            return;
+        }
         let Some((image, info)) = self.current_trim_target() else {
             return;
         };
@@ -73,14 +77,16 @@ impl App {
 // ======================================================================
 #[cfg(test)]
 mod tests {
-    use crate::app::actions::test_helpers::{poll_io_until, trimmed_image_state};
+    use crate::app::actions::test_helpers::{
+        poll_io_until, poll_trim_until_idle, trimmed_image_state,
+    };
     use crate::app::clipboard_worker::{ClipboardJob, ClipboardWorkerHandle};
     use crate::app::state::App;
     use crate::app::waker::Waker;
 
-    /// 再計算のデバウンス待ち中は前回の矩形でコピーしないこと
+    /// 再計算中に要求したコピーは、完了後の結果で行うこと
     #[test]
-    fn copy_is_ignored_while_trim_is_pending() {
+    fn copy_waits_for_pending_trim() {
         let mut app = App {
             image: trimmed_image_state(),
             ..App::default()
@@ -91,13 +97,21 @@ mod tests {
         // スライダー操作直後 (デバウンス待ち) の状態にする
         app.prefs.tolerance = 1;
         app.schedule_trim(true, false, false);
-        assert!(!app.has_current_trim());
         assert!(app.current_trim_target().is_none());
 
-        // コピーは開始されずステータスも変わらない
+        // 実クリップボードを書き換えないよう、送られたジョブを受け取る
+        let (handle, jobs) = ClipboardWorkerHandle::capturing();
+        app.clipboard = Some(handle);
+
+        // 前回の矩形ではコピーしない
         app.copy_trimmed_to_clipboard();
         assert_eq!(app.status, "初期");
-        assert!(app.clipboard.is_none());
+        assert!(jobs.try_recv().is_err());
+
+        // 完了後に 1 回だけコピーする
+        assert!(poll_trim_until_idle(&mut app));
+        assert!(matches!(jobs.try_recv(), Ok(ClipboardJob::Copy { .. })));
+        assert!(jobs.try_recv().is_err());
     }
 
     /// クリップボードのワーカーが終了していた場合、起動し直して再送すること

@@ -76,12 +76,20 @@ function useShortcuts(s: Snapshot | null) {
         },
       );
       if (!outcome.handled) return;
+      // 保存・一括処理は入力中の値も反映するため、先にフォーカスを外して確定させる
+      if (shortcut === "save" || shortcut === "batchTrim") commitTextInput();
       if (outcome.command) send(outcome.command);
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+}
+
+/** 入力中の欄があればフォーカスを外す (各入力欄は `onBlur` で値を確定する) */
+function commitTextInput() {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && isTextInput(active)) active.blur();
 }
 
 /**

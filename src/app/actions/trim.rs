@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 
 use image::DynamicImage;
 
-use crate::app::state::App;
+use crate::app::state::{App, PendingOutput};
 use crate::app::trim_worker::TrimJob;
 use crate::consts::TRIM_DEBOUNCE_MS;
 use crate::trim::{AspectSkip, TrimInfo};
@@ -112,6 +112,13 @@ impl App {
                 self.trim_worker.auto_save_after = false;
                 self.auto_save_if_enabled();
             }
+            let pending = mem::take(&mut self.trim_worker.pending_output);
+            if pending.copy {
+                self.copy_trimmed_to_clipboard();
+            }
+            if pending.save {
+                self.save_image();
+            }
         }
     }
 
@@ -166,6 +173,7 @@ impl App {
         self.image.info = None;
         self.image.cache_key = None;
         self.trim_worker.auto_save_after = false;
+        self.trim_worker.pending_output = PendingOutput::default();
         self.status = message;
     }
 
@@ -183,9 +191,12 @@ impl App {
         self.image.trim_target()
     }
 
-    /// 現在の設定でのトリミング結果があり、保存・コピーできるかどうか
-    pub(in crate::app) fn has_current_trim(&self) -> bool {
-        self.image.info.is_some() && !self.trim_worker.is_busy()
+    /// 保存・コピーの操作を受け付けるかどうか
+    ///
+    /// 再計算中も受け付け、完了後の結果で実行する。操作の途中でボタンを無効にすると、
+    /// 数値欄の確定を兼ねたクリックが失われるため、前回の結果がある間は有効にする
+    pub(in crate::app) fn can_request_output(&self) -> bool {
+        self.image.info.is_some()
     }
 
     fn start_trim_worker(&mut self) {
@@ -405,7 +416,7 @@ mod tests {
         assert!(!app.trim_worker.auto_save_after);
         assert!(app.image.info.is_none());
         assert!(app.image.cache_key.is_none());
-        assert!(!app.has_current_trim());
+        assert!(!app.can_request_output());
         assert!(app.status.contains("boom"), "status: {}", app.status);
     }
 

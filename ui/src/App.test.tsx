@@ -52,6 +52,25 @@ describe("App", () => {
     expect(sent()).toEqual([]);
   });
 
+  it("数値入力中の Ctrl+S は値を確定させてから保存する", () => {
+    const sent = open(snapshot());
+    const input = screen.getByRole("textbox", { name: "許容度" });
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "20" } });
+    fireEvent.keyDown(input, { key: "s", ctrlKey: true });
+    expect(sent()).toEqual([{ type: "setTrim", patch: { tolerance: 20 }, live: false }, { type: "save" }]);
+  });
+
+  it("背景色の編集中の Ctrl+S は色を送ってから保存する", () => {
+    const sent = open(snapshot({ background: { color: [255, 255, 255, 255], manual: true, picking: false } }));
+    fireEvent.click(screen.getByTitle("クリックして背景色を直接編集"));
+    const input = screen.getByRole("textbox", { name: "R" });
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "20" } });
+    fireEvent.keyDown(input, { key: "s", ctrlKey: true });
+    expect(sent()).toEqual([expect.objectContaining({ type: "setBackground" }), { type: "save" }]);
+  });
+
   it.each([
     ["数値入力欄", "textbox", "許容度"],
     ["スライダー", "slider", "許容度"],
