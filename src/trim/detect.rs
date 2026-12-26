@@ -172,13 +172,18 @@ struct ContentBounds {
     right: u32,
 }
 
-/// 背景以外の画素が `ignore` 個を超える行だけを内容の行とし、その行の中で最小矩形を走査する
+/// 背景以外の画素が `ignore` 個を超える行・列を内容として最小矩形を走査する
 ///
 /// `ignore` が 0 のときは早期終了する走査で、1 画素でも内容とする
-/// 1 以上のときは、まず行ごとの画素数を数えて内容の行を決め、列は内容の行だけで数える
-/// 列の基準は `ignore` と (内容の行数 - 1) の小さい方を超える画素数とし、
-/// 高さ 1 px の横線のように内容の行が少ない場合でも列が内容として残る
-/// 内容とみなせる行が 1 つもない場合は `None`
+/// 1 以上のときは行と列を同じ規則で判定するため、画像の縦横を入れ替えると結果も入れ替わる
+///
+/// 1. 画像全体で数えて、画素数が `ignore` を超える行・列を候補にする
+/// 2. 行は候補の列の中だけ、列は候補の行の中だけで数え直す。基準は `ignore` と
+///    (相手の候補の数 - 1) の小さい方を超える画素数とし、細い線だけの画像でも線が残る
+/// 3. 数え直した結果を採用し、本体から離れた細い線の分の余白を残さない。
+///    候補と 1 つも重ならない場合 (交わらない細い線同士など) は両方を合わせる
+///
+/// どの行または列も内容とならない場合は `None`
 fn find_content_bounds(
     w: u32,
     h: u32,
@@ -192,15 +197,59 @@ fn find_content_bounds(
     let block_rows = usize::try_from(TRIM_ROW_BLOCK_PIXELS / u64::from(w))
         .unwrap_or(usize::MAX)
         .max(1);
-    let (width, height) = (w as usize, h as usize);
+    let is_content_pixel = |x: u32, y: u32| !is_bg(x, y);
+    let over = |counts: Vec<u32>, limit: u32| -> Vec<bool> {
+        counts.into_iter().map(|count| count > limit).collect()
+    };
+    let relaxed = |other: &[bool]| {
+        let len = other.iter().filter(|&&selected| selected).count();
+        ignore.min(u32::try_from(len.saturating_sub(1)).unwrap_or(u32::MAX))
+    };
 
-    // 1 回目の走査: 行ごとの内容画素数を数える
-    let mut rows = vec![0u32; height];
-    let count_rows = |(i, chunk): (usize, &mut [u32])| {
+    let all_rows = vec![true; h as usize];
+    let rows = over(
+        count_rows(w, h, parallel, block_rows, is_content_pixel),
+        ignore,
+    );
+    let cols = over(
+        count_cols(w, parallel, block_rows, &all_rows, is_content_pixel),
+        ignore,
+    );
+    let recounted_rows = over(
+        count_rows(w, h, parallel, block_rows, |x, y| {
+            cols[x as usize] && is_content_pixel(x, y)
+        }),
+        relaxed(&cols),
+    );
+    let recounted_cols = over(
+        count_cols(w, parallel, block_rows, &rows, is_content_pixel),
+        relaxed(&rows),
+    );
+
+    let (top, bottom) = content_span(&rows, &recounted_rows)?;
+    let (left, right) = content_span(&cols, &recounted_cols)?;
+    Some(ContentBounds {
+        top,
+        bottom,
+        left,
+        right,
+    })
+}
+
+/// 行ごとに `is_target` を満たす画素数を数える
+fn count_rows(
+    w: u32,
+    h: u32,
+    parallel: bool,
+    block_rows: usize,
+    is_target: impl Fn(u32, u32) -> bool + Sync,
+) -> Vec<u32> {
+    let mut rows = vec![0u32; h as usize];
+    let count_block = |(i, chunk): (usize, &mut [u32])| {
         for (j, row_count) in chunk.iter_mut().enumerate() {
             let y = u32::try_from(i * block_rows + j).unwrap_or(u32::MAX);
             *row_count = (0..w)
-                .filter(|&x| !is_bg(x, y))
+                .filter(|&x| is_target(x, y))
                 .count()
                 .try_into()
                 .unwrap_or(u32::MAX);
@@ -209,31 +258,41 @@ fn find_content_bounds(
     if parallel {
         rows.par_chunks_mut(block_rows)
             .enumerate()
-            .for_each(count_rows);
+            .for_each(count_block);
     } else {
-        rows.chunks_mut(block_rows).enumerate().for_each(count_rows);
+        rows.chunks_mut(block_rows)
+            .enumerate()
+            .for_each(count_block);
     }
-    let is_content = |&count: &u32| count > ignore;
-    let top = rows.iter().position(is_content)?;
-    let bottom = rows.iter().rposition(is_content)?;
-    let content_rows = rows.iter().filter(|c| is_content(c)).count();
+    rows
+}
 
-    // 2 回目の走査: 内容の行だけで列ごとの内容画素数を数える
-    let count_block = |mut cols: Vec<u32>, (i, chunk): (usize, &[u32])| {
-        for (j, &row_count) in chunk.iter().enumerate() {
-            if row_count <= ignore {
+/// `rows` が `true` の行だけを対象に、列ごとに `is_target` を満たす画素数を数える
+///
+/// 列方向の走査はキャッシュに不利なため、行方向に走査して列ごとに加算する
+fn count_cols(
+    w: u32,
+    parallel: bool,
+    block_rows: usize,
+    rows: &[bool],
+    is_target: impl Fn(u32, u32) -> bool + Sync,
+) -> Vec<u32> {
+    let width = w as usize;
+    let count_block = |mut cols: Vec<u32>, (i, chunk): (usize, &[bool])| {
+        for (j, &selected) in chunk.iter().enumerate() {
+            if !selected {
                 continue;
             }
             let y = u32::try_from(i * block_rows + j).unwrap_or(u32::MAX);
             for x in 0..w {
-                if !is_bg(x, y) {
+                if is_target(x, y) {
                     cols[x as usize] += 1;
                 }
             }
         }
         cols
     };
-    let cols = if parallel {
+    if parallel {
         rows.par_chunks(block_rows)
             .enumerate()
             .fold(|| vec![0u32; width], count_block)
@@ -248,16 +307,19 @@ fn find_content_bounds(
         rows.chunks(block_rows)
             .enumerate()
             .fold(vec![0u32; width], count_block)
-    };
+    }
+}
 
-    let col_ignore = ignore.min(u32::try_from(content_rows - 1).unwrap_or(u32::MAX));
-    let is_content_col = |&count: &u32| count > col_ignore;
-    Some(ContentBounds {
-        top: u32::try_from(top).ok()?,
-        bottom: u32::try_from(bottom).ok()?,
-        left: u32::try_from(cols.iter().position(is_content_col)?).ok()?,
-        right: u32::try_from(cols.iter().rposition(is_content_col)?).ok()?,
-    })
+/// 内容の行 (列) の最初と最後の位置を返す
+///
+/// `recounted` が `candidates` と重なる場合は `recounted` を、重ならない場合は両方を合わせて使う
+/// どちらにも内容がない場合は `None`
+fn content_span(candidates: &[bool], recounted: &[bool]) -> Option<(u32, u32)> {
+    let overlaps = candidates.iter().zip(recounted).any(|(&a, &b)| a && b);
+    let is_content = |i: usize| recounted[i] || (!overlaps && candidates[i]);
+    let first = (0..recounted.len()).find(|&i| is_content(i))?;
+    let last = (0..recounted.len()).rfind(|&i| is_content(i))?;
+    Some((u32::try_from(first).ok()?, u32::try_from(last).ok()?))
 }
 
 /// 背景以外の画素が 1 つでもある行・列を内容とし、最小矩形を走査する
@@ -575,6 +637,81 @@ mod tests {
         )
         .info;
         assert_eq!((b.offset_x, b.offset_y, b.trim_w, b.trim_h), (5, 12, 30, 1));
+    }
+
+    /// ノイズ除外の画素数より細い線も、縦横どちらの向きでも内容として残すこと
+    ///
+    /// 線から離れた孤立したゴミは無視する。逐次走査と並列走査の両方で同じ結果になる
+    #[test]
+    fn detect_trim_keeps_thin_lines_in_both_directions() {
+        for (w, h) in [(300, 300), (3000, 2000)] {
+            for (line_w, line_h) in [(1, 200), (3, 200), (200, 1), (200, 3)] {
+                let mut img = RgbaImage::from_pixel(w, h, Rgba([255, 255, 255, 255]));
+                for y in 40..40 + line_h {
+                    for x in 50..50 + line_w {
+                        img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+                    }
+                }
+                img.put_pixel(2, 3, Rgba([0, 0, 0, 255]));
+                let b = detect_trim_with_options(
+                    &DynamicImage::ImageRgba8(img),
+                    &TrimOptions {
+                        ignore_pixels: 5,
+                        ..TrimOptions::new(0, 0, None)
+                    },
+                )
+                .info;
+                assert_eq!(
+                    (b.offset_x, b.offset_y, b.trim_w, b.trim_h),
+                    (50, 40, line_w, line_h),
+                    "{w}x{h} line={line_w}x{line_h}"
+                );
+            }
+        }
+    }
+
+    /// ノイズ除外を指定しても、画像の縦横を入れ替えると矩形も入れ替わること
+    #[test]
+    fn detect_trim_with_ignore_is_symmetric_between_axes() {
+        // (x, y, 幅, 高さ) の塗りつぶし矩形の組と、期待するトリミング矩形
+        type Area = (u32, u32, u32, u32);
+        let cases: [(&[Area], Area); 5] = [
+            // 本体と重ならない細い線は余白ごと除去する
+            (&[(100, 100, 20, 20), (150, 20, 100, 3)], (100, 100, 20, 20)),
+            // 本体の幅と重なる細い線は、その位置まで残す
+            (&[(100, 100, 20, 20), (50, 20, 200, 3)], (100, 20, 20, 100)),
+            // 細い L 字は全体を残す
+            (&[(50, 50, 200, 3), (50, 50, 3, 150)], (50, 50, 200, 150)),
+            // 交わらない細い線同士は両方を残す
+            (&[(100, 20, 150, 3), (20, 100, 3, 150)], (20, 20, 230, 230)),
+            // 本体より細いはみ出しは除去する
+            (&[(100, 100, 20, 20), (108, 40, 3, 60)], (100, 100, 20, 20)),
+        ];
+        let transpose = |(x, y, w, h): Area| (y, x, h, w);
+        let detect = |areas: &[Area]| {
+            let mut img = RgbaImage::from_pixel(300, 300, Rgba([255, 255, 255, 255]));
+            for &(x0, y0, w, h) in areas {
+                for y in y0..y0 + h {
+                    for x in x0..x0 + w {
+                        img.put_pixel(x, y, Rgba([0, 0, 0, 255]));
+                    }
+                }
+            }
+            let b = detect_trim_with_options(
+                &DynamicImage::ImageRgba8(img),
+                &TrimOptions {
+                    ignore_pixels: 5,
+                    ..TrimOptions::new(0, 0, None)
+                },
+            )
+            .info;
+            (b.offset_x, b.offset_y, b.trim_w, b.trim_h)
+        };
+        for (areas, expected) in cases {
+            assert_eq!(detect(areas), expected, "{areas:?}");
+            let transposed: Vec<Area> = areas.iter().map(|&a| transpose(a)).collect();
+            assert_eq!(detect(&transposed), transpose(expected), "{transposed:?}");
+        }
     }
 
     /// RGBA8 以外の画像でも `detect_trim` が矩形を求めること
