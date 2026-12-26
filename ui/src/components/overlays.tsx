@@ -142,12 +142,12 @@ function syncInert(container: Element) {
   for (const child of container.children) child.toggleAttribute("inert", top !== undefined && child !== top);
 }
 
-/** ダイアログの主ボタン (無ければ先頭のボタン) にフォーカスする */
+/** ダイアログの主ボタン (無ければ中止などの危険な操作を除く先頭のボタン) にフォーカスする */
 function focusAction(dialog: Element) {
   // カンマ区切りのセレクタは文書順で一致するため、主ボタンを先に分けて探す
   // 無効なボタンはフォーカスできないため除く
   const find = (selector: string) => dialog.querySelector<HTMLButtonElement>(`.dialog-actions ${selector}:not(:disabled)`);
-  (find(".btn-primary") ?? find(".btn"))?.focus();
+  (find(".btn-primary") ?? find(".btn:not(.btn-danger)"))?.focus();
 }
 
 export function Dialog({ title, icon, tone = "default", children, actions, onClose, wide, focusKey }: DialogProps) {

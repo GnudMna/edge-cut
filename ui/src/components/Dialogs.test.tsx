@@ -78,6 +78,15 @@ describe("Dialogs", () => {
     expect(commands()).toEqual([]);
   });
 
+  it("終了処理中も一括処理を中止できる", () => {
+    const batch = { running: true, processed: 1, total: 3, errors: [], aspectSkipped: [], errorsOpen: false };
+    render(<Dialogs s={snapshot({ batch, update: { open: true, applyBlocked: true, phase: { kind: "exiting" } } })} />);
+    // Enter の押下で意図せず中止しないよう、フォーカスしない
+    expect(document.activeElement?.textContent).not.toBe("一括トリミングを中止");
+    click("一括トリミングを中止");
+    expect(commands()).toEqual([{ type: "cancelBatch" }]);
+  });
+
   it("終了確認は Esc で続行し、ボタンで終了する", () => {
     render(<Dialogs s={snapshot({ closeConfirm: true })} />);
     fireEvent.keyDown(document.body, { key: "Escape" });

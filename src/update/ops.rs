@@ -1,7 +1,7 @@
 //! 更新プログラムの副作用の実装
 //!
 //! 本体の終了は、本体が保持する標準入力のパイプの終端と、実行ファイルの使用状況で判定する。
-//! 終了の依頼は標準出力へ `exit` 行を書いて伝える (`session` と対になる)
+//! 終了の依頼は標準出力へ `exit` 行を、依頼の取り下げは `cancel-exit` 行を書いて伝える (`session` と対になる)
 
 use std::ffi::OsString;
 use std::io::{self, Write};
@@ -15,7 +15,7 @@ use super::error::UpdateError;
 use super::flow::{AppStop, Ops};
 use super::install::{application_folder, install_msi, install_portable, launch_app};
 use super::prepare::{is_exe_in_use, prepare_update, remove_work_dir};
-use super::session::{ARG_INSTALL_DIR, ARG_LOG_DIR, EXIT_REQUEST_LINE};
+use super::session::{ARG_INSTALL_DIR, ARG_LOG_DIR, EXIT_CANCEL_LINE, EXIT_REQUEST_LINE};
 use super::types::{
     AvailableUpdate, InstallOutcome, PreparedPackage, UpdateCheckOutcome, UpdatePackageKind,
 };
@@ -143,15 +143,7 @@ impl Ops for SystemOps {
             return Ok(AppStop::ClosedByUser);
         }
 
-        // 依頼の直前に本体が終了して書けない場合も、続けて終了を確かめる
-        let mut stdout = io::stdout().lock();
-        let _ = writeln!(stdout, "{EXIT_REQUEST_LINE}").and_then(|()| stdout.flush());
-        drop(stdout);
-
-        match self.stdin_closed.recv_timeout(timeout) {
-            Ok(()) | Err(RecvTimeoutError::Disconnected) => {}
-            Err(RecvTimeoutError::Timeout) => return Err(UpdateError::ExitTimeout),
-        }
+        request_exit(&mut io::stdout(), &self.stdin_closed, timeout)?;
         wait_exe_released(&self.install_dir.join(APP_EXE_NAME), deadline)?;
         Ok(AppStop::Requested)
     }
@@ -184,6 +176,30 @@ impl Ops for SystemOps {
     fn cleanup(&self, update: &AvailableUpdate) {
         remove_work_dir(&update.latest_version);
     }
+}
+
+/// 本体へ終了を依頼し、標準入力の終端 (本体の終了) まで待つ
+///
+/// 待ちきれなければ依頼を取り下げる。取り下げないと、本体は書き込みの完了後に更新されないまま終了する
+fn request_exit(
+    to_app: &mut impl Write,
+    stdin_closed: &Receiver<()>,
+    timeout: Duration,
+) -> Result<(), UpdateError> {
+    // 依頼の直前に本体が終了して書けない場合も、続けて終了を確かめる
+    send_line(to_app, EXIT_REQUEST_LINE);
+    match stdin_closed.recv_timeout(timeout) {
+        Ok(()) | Err(RecvTimeoutError::Disconnected) => Ok(()),
+        Err(RecvTimeoutError::Timeout) => {
+            send_line(to_app, EXIT_CANCEL_LINE);
+            Err(UpdateError::ExitTimeout)
+        }
+    }
+}
+
+/// 本体へ 1 行を伝える (本体が終了していて書けない場合は何もしない)
+fn send_line(to_app: &mut impl Write, line: &str) {
+    let _ = writeln!(to_app, "{line}").and_then(|()| to_app.flush());
 }
 
 /// 本体の実行ファイルが解放される (プロセスが消える) まで待つ
@@ -249,6 +265,38 @@ mod tests {
         for args in cases {
             assert_eq!(UpdaterArgs::parse(args.clone()), None, "{args:?}");
         }
+    }
+
+    /// 本体が時間内に終了しなければ、依頼を取り下げて失敗すること
+    #[test]
+    fn request_exit_cancels_on_timeout() {
+        // 送信側を保持して、本体が動作中の状態を模す
+        let (_tx, rx) = mpsc::channel();
+        let mut sent = Vec::new();
+
+        let result = request_exit(&mut sent, &rx, Duration::ZERO);
+
+        assert_eq!(result, Err(UpdateError::ExitTimeout));
+        assert_eq!(
+            String::from_utf8(sent).expect("utf-8"),
+            format!("{EXIT_REQUEST_LINE}\n{EXIT_CANCEL_LINE}\n")
+        );
+    }
+
+    /// 本体が終了した場合は、依頼を取り下げないこと
+    #[test]
+    fn request_exit_sends_only_request_when_app_exits() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(()).expect("send");
+        let mut sent = Vec::new();
+
+        let result = request_exit(&mut sent, &rx, Duration::ZERO);
+
+        assert_eq!(result, Ok(()));
+        assert_eq!(
+            String::from_utf8(sent).expect("utf-8"),
+            format!("{EXIT_REQUEST_LINE}\n")
+        );
     }
 
     /// 使用中でない実行ファイルは待たずに終わり、使用中のまま期限を過ぎると失敗すること

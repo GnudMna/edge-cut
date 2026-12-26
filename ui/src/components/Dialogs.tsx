@@ -121,7 +121,18 @@ function UpdateDialog({ s }: { s: Snapshot }) {
       );
     case "exiting":
       return (
-        <Dialog focusKey={phase.kind} title="アップデート" icon="refresh" actions={null}>
+        <Dialog
+          focusKey={phase.kind}
+          title="アップデート"
+          icon="refresh"
+          actions={
+            s.batch.running ? (
+              <Button icon="stop" variant="danger" onClick={() => send({ type: "cancelBatch" })}>
+                一括トリミングを中止
+              </Button>
+            ) : null
+          }
+        >
           <div className="dialog-progress">
             <span className="spinner spinner-sm" />
             更新のため EdgeCut を終了しています…

@@ -1,7 +1,7 @@
-//! 本体から更新プログラムを起動し、終了の依頼を受け取る
+//! 本体から更新プログラムを起動し、終了の依頼とその取り下げを受け取る
 //!
 //! 更新プログラムは自身も差し替え対象になるため、`%TEMP%` へコピーして起動する。
-//! 更新プログラムの標準出力の `exit` 行を終了の依頼とし、標準入力のパイプは本体が終了するまで保持する
+//! 更新プログラムの標準出力の `exit` 行を終了の依頼、`cancel-exit` 行を依頼の取り下げとし、標準入力のパイプは本体が終了するまで保持する
 //! (更新プログラムは標準入力の終端で本体の終了を知る)
 
 use std::ffi::OsString;
@@ -26,6 +26,8 @@ pub(crate) const ARG_INSTALL_DIR: &str = "--install-dir";
 pub(crate) const ARG_LOG_DIR: &str = "--log-dir";
 /// 更新プログラムが本体へ終了を依頼する行
 pub(crate) const EXIT_REQUEST_LINE: &str = "exit";
+/// 更新プログラムが終了の依頼を取り下げる行 (終了を待ちきれず更新を中止した)
+pub(crate) const EXIT_CANCEL_LINE: &str = "cancel-exit";
 
 // ======================================================================
 // 更新プログラムとの接続
@@ -35,6 +37,8 @@ pub(crate) const EXIT_REQUEST_LINE: &str = "exit";
 pub(crate) enum UpdaterEvent {
     /// 本体の終了を依頼された
     ExitRequested,
+    /// 本体の終了の依頼を取り下げられた (本体は動作を続ける)
+    ExitCanceled,
     /// 更新プログラムが閉じた (終了の依頼の前に閉じた場合は更新されていない)
     Closed,
 }
@@ -121,10 +125,13 @@ fn spawn_session(
             let Ok(line) = line else {
                 break;
             };
-            if line.trim() == EXIT_REQUEST_LINE {
-                let _ = tx.send(UpdaterEvent::ExitRequested);
-                notify();
-            }
+            let event = match line.trim() {
+                EXIT_REQUEST_LINE => UpdaterEvent::ExitRequested,
+                EXIT_CANCEL_LINE => UpdaterEvent::ExitCanceled,
+                _ => continue,
+            };
+            let _ = tx.send(event);
+            notify();
         }
         let _ = child.wait();
         let _ = tx.send(UpdaterEvent::Closed);
@@ -200,6 +207,21 @@ mod tests {
         let session = spawn_session(command, || {}).expect("spawn");
 
         assert_eq!(wait_event(&session), UpdaterEvent::ExitRequested);
+        assert_eq!(wait_event(&session), UpdaterEvent::Closed);
+    }
+
+    /// 標準出力の `cancel-exit` 行を終了の依頼の取り下げとして受け取ること
+    #[test]
+    fn session_reports_exit_cancel() {
+        let cmd = get_known_folder_path(KnownFolder::System)
+            .expect("system")
+            .join("cmd.exe");
+        let mut command = Command::new(cmd);
+        command.args(["/d", "/c", "echo", EXIT_CANCEL_LINE]);
+
+        let session = spawn_session(command, || {}).expect("spawn");
+
+        assert_eq!(wait_event(&session), UpdaterEvent::ExitCanceled);
         assert_eq!(wait_event(&session), UpdaterEvent::Closed);
     }
 

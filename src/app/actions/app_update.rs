@@ -1,7 +1,8 @@
 //! アプリ更新の確認と、更新プログラムの起動
 //!
 //! 本体は更新の有無を確かめ、更新するときは更新プログラム (`EdgeCutUpdater.exe`) を起動する。
-//! ダウンロードからインストールまでは更新プログラムが進め、終了を依頼されたら保存の完了を待って終了する
+//! ダウンロードからインストールまでは更新プログラムが進め、終了を依頼されたら保存の完了を待って終了する。
+//! 依頼が取り下げられた場合は終了せず、通常の状態へ戻る
 
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
@@ -153,9 +154,20 @@ impl App {
                     self.update.dialog_open = true;
                     self.status = "更新のためアプリを終了します".into();
                 }
+                UpdaterEvent::ExitCanceled => self.on_exit_canceled(),
                 UpdaterEvent::Closed => self.on_updater_closed(),
             }
         }
+    }
+
+    /// 終了の依頼が取り下げられたときに終了を取りやめ、理由を表示する
+    fn on_exit_canceled(&mut self) {
+        if !self.update.is_applying() {
+            return;
+        }
+        let message = "時間内に終了できなかったため、更新を中止しました".to_string();
+        self.status.clone_from(&message);
+        self.update.phase = UpdateUiPhase::Error { message };
     }
 
     /// 更新プログラムが閉じたときに、更新前の状態へ戻す
@@ -351,6 +363,23 @@ mod tests {
 
         assert!(matches!(app.update.phase, UpdateUiPhase::Available(_)));
         assert!(!app.update.is_busy());
+    }
+
+    /// 終了の依頼が取り下げられたら、書き込みが終わっても終了しないこと
+    #[test]
+    fn exit_canceled_keeps_app_running() {
+        let mut app = App::default();
+        app.update.phase = UpdateUiPhase::Exiting;
+        app.batch.running = true;
+
+        app.on_exit_canceled();
+
+        // ファイル書き込みを再び受け付ける
+        assert!(matches!(app.update.phase, UpdateUiPhase::Error { .. }));
+        assert!(!app.update.is_applying());
+        app.batch.running = false;
+        app.poll_update();
+        assert!(!app.close_requested);
     }
 
     /// 更新確認で得られる更新情報を模す
