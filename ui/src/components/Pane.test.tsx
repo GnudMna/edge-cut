@@ -63,6 +63,14 @@ describe("Pane", () => {
     expect(idle.onPick).not.toHaveBeenCalled();
   });
 
+  it("内容が縮んで位置が範囲外になっても、端の内側に戻して表示する", () => {
+    // 拡大して端へ移動した位置が残ったまま、内容がペインに収まる大きさになった状態
+    const f = setup({ picking: true, view: { zoom: 1, offsetX: 1000, offsetY: -1000 } });
+    f.down(110, 120);
+    f.up(110, 120);
+    expect(f.onPick.mock.calls).toEqual([[10, 20]]);
+  });
+
   it("パンできる状態のドラッグは位置を動かし、色を選ばない", () => {
     const f = setup({ picking: true, width: 2000, height: 1000, view: { zoom: 1, offsetX: 0, offsetY: 0 } });
     f.down(200, 150);
