@@ -9,6 +9,8 @@ export type ThemeMode = "System" | "Light" | "Dark";
 export type AspectFit = "Expand" | "Crop";
 export type OutputFormat = "Original" | "Png" | "Jpeg" | "Webp" | "Bmp" | "Tiff" | "Gif";
 
+export type PngCompression = "Fast" | "Balanced" | "High";
+
 export interface Sides<T> {
   top: T;
   right: T;
@@ -33,6 +35,7 @@ export interface Prefs {
   jpegQuality: number;
   webpQuality: number;
   gifSpeed: number;
+  pngCompression: PngCompression;
   overwriteOutput: boolean;
   autoSave: boolean;
   autoSaveDir: string;
@@ -126,6 +129,7 @@ export interface OutputPatch {
   jpegQuality?: number;
   webpQuality?: number;
   gifSpeed?: number;
+  pngCompression?: PngCompression;
   overwriteOutput?: boolean;
 }
 

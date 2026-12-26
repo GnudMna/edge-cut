@@ -136,6 +136,9 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
         ..
     } = state;
     drop(webview);
+    // `tao` のウィンドウの破棄は依頼を投函するだけで、保存を待つ間は非表示のまま残る。
+    // 2 つ目の起動が起動中の本体とみなして何も表示せずに終了しないよう、タイトルを外して検索の対象から外す
+    window.set_title("");
     drop(window);
     drop(app);
     drop(saver);

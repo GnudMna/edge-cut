@@ -9,7 +9,7 @@ use image::DynamicImage;
 
 use crate::dpi::Dpi;
 use crate::image_load::LoadedImage;
-use crate::image_output::OutputFormat;
+use crate::image_output::{OutputFormat, PngCompression};
 use crate::trim::TrimInfo;
 
 /// 保存処理の種別
@@ -176,6 +176,8 @@ pub(in crate::app) struct AutoSaveKey {
     pub webp_quality: u8,
     /// GIF の減色の速度
     pub gif_speed: u8,
+    /// PNG の圧縮レベル
+    pub png_compression: PngCompression,
     /// 同名の既存ファイルを上書きするか
     pub overwrite: bool,
     /// 保存先ディレクトリ

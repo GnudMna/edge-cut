@@ -13,7 +13,7 @@ use crate::consts::{
     JPEG_QUALITY_MIN, PADDING_MAX, PADDING_MIN, SPECK_MAX, SPECK_MIN, TOL_MAX, TOL_MIN,
     WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
 };
-use crate::image_output::OutputFormat;
+use crate::image_output::{OutputFormat, PngCompression};
 use crate::trim::{AspectFit, Margins, TrimInfo, TrimSides};
 
 // ======================================================================
@@ -75,6 +75,7 @@ pub(in crate::app) struct PrefsView {
     pub jpeg_quality: u8,
     pub webp_quality: u8,
     pub gif_speed: u8,
+    pub png_compression: PngCompression,
     pub overwrite_output: bool,
     pub auto_save: bool,
     /// 自動保存先 (表示用の文字列)
@@ -332,6 +333,7 @@ impl App {
                 jpeg_quality: p.jpeg_quality,
                 webp_quality: p.webp_quality,
                 gif_speed: p.gif_speed,
+                png_compression: p.png_compression,
                 overwrite_output: p.overwrite_output,
                 auto_save: p.auto_save,
                 auto_save_dir: p.auto_save_dir.display().to_string(),

@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{DynamicImage, ImageFormat};
+use serde::{Deserialize, Serialize};
 
 use super::encode::encode_image;
 use super::error::SaveError;
@@ -22,10 +23,24 @@ use crate::dpi::Dpi;
 // ======================================================================
 // 保存オプション
 // ======================================================================
+/// PNG の圧縮レベル
+///
+/// PNG は可逆圧縮のため画質は変わらず、ファイルサイズと保存時間だけが変わる
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PngCompression {
+    /// 速度を優先する。ファイルは大きくなる
+    Fast,
+    /// 速度とサイズの釣り合いを取る
+    #[default]
+    Balanced,
+    /// サイズを優先する。保存に時間がかかる
+    High,
+}
+
 /// 保存時のエンコード設定
 ///
 /// `Default` は既定値 (JPEG 品質 `JPEG_QUALITY_DEFAULT`、WebP 品質 `WEBP_QUALITY_DEFAULT`、
-/// GIF の速度 `GIF_SPEED_DEFAULT`、既存ファイルは上書きしない) を表す
+/// GIF の速度 `GIF_SPEED_DEFAULT`、PNG の圧縮 `PngCompression::Balanced`、既存ファイルは上書きしない) を表す
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaveOptions {
     /// JPEG のエンコード品質。`JPEG_QUALITY_MIN` 〜 `JPEG_QUALITY_MAX` に丸めて使う
@@ -38,6 +53,8 @@ pub struct SaveOptions {
     ///
     /// 大きいほど速いが、色の再現が粗くなることがある
     pub gif_speed: u8,
+    /// PNG の圧縮レベル
+    pub png_compression: PngCompression,
     /// 同名の既存ファイルを連番で避けず上書きする
     ///
     /// `save_image_unique_with` と `save_trimmed_output_with` だけが参照する
@@ -50,6 +67,7 @@ impl Default for SaveOptions {
             jpeg_quality: JPEG_QUALITY_DEFAULT,
             webp_quality: WEBP_QUALITY_DEFAULT,
             gif_speed: GIF_SPEED_DEFAULT,
+            png_compression: PngCompression::default(),
             overwrite: false,
         }
     }
@@ -102,6 +120,7 @@ pub fn save_image(
 /// RGB 化し、品質 `options.jpeg_quality` でエンコードする
 /// WebP は品質 `options.webp_quality` でエンコードし、最大値のときだけロスレスにする
 /// GIF は速度 `options.gif_speed` で減色する
+/// PNG は `options.png_compression` のレベルで圧縮する
 /// ICC プロファイルは PNG / JPEG / TIFF / WebP に埋め込む。プロファイルの色空間が出力画像と
 /// 合わない場合は埋め込まない
 /// BMP / GIF は埋め込む代わりに、RGB / GRAY のプロファイルに従って画素を 8bit の sRGB へ変換する

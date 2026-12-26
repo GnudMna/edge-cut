@@ -1,14 +1,14 @@
 //! 保存形式に合わせた画像のエンコード
 //!
 //! JPEG の透過合成、BMP / GIF の sRGB への色変換、エンコーダ非対応のカラータイプの変換、ICC プロファイルと解像度の再埋め込み、
-//! WebP のロスレス / ロッシーの切り替え、GIF の減色の速度の指定を担う。
+//! PNG の圧縮レベル、WebP のロスレス / ロッシーの切り替え、GIF の減色の速度の指定を担う。
 
 use std::borrow::Cow;
 use std::io::Cursor;
 
 use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
-use image::codecs::png::PngEncoder;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::codecs::tiff::TiffEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{
@@ -17,7 +17,7 @@ use image::{
 };
 
 use super::error::SaveError;
-use super::save::SaveOptions;
+use super::save::{PngCompression, SaveOptions};
 use super::webp_lossy::encode_lossy;
 use crate::color::{convert_rgb_to_srgb, convert_to_srgb, gray_to_srgb_table};
 use crate::consts::{JPEG_FLATTEN_BACKGROUND, WEBP_QUALITY_MAX};
@@ -30,7 +30,7 @@ use crate::dpi::{Dpi, embed_png, embed_tiff};
 ///
 /// ICC プロファイルを埋め込める形式はエンコーダを直接生成して設定する
 /// BMP / GIF はプロファイルを埋め込まない代わりに、画素を sRGB へ変換してから書く
-/// GIF は減色の速度を指定するためにエンコーダを直接生成する
+/// PNG は圧縮レベル、GIF は減色の速度を指定するためにエンコーダを直接生成する
 /// それ以外の形式は `DynamicImage::write_to` に任せる
 /// 解像度は JPEG ではエンコーダへ設定し、PNG / TIFF ではエンコード後のバイト列へ書き足す
 pub(super) fn encode_image(
@@ -61,7 +61,16 @@ pub(super) fn encode_image(
             }
             write_with_icc(&img, icc_profile, encoder)?;
         }
-        ImageFormat::Png => write_with_icc(&img, icc_profile, PngEncoder::new(&mut cursor))?,
+        ImageFormat::Png => {
+            let compression = match options.png_compression {
+                PngCompression::Fast => CompressionType::Fast,
+                PngCompression::Balanced => CompressionType::Default,
+                PngCompression::High => CompressionType::Best,
+            };
+            let encoder =
+                PngEncoder::new_with_quality(&mut cursor, compression, FilterType::Adaptive);
+            write_with_icc(&img, icc_profile, encoder)?;
+        }
         ImageFormat::Tiff => write_with_icc(&img, icc_profile, TiffEncoder::new(&mut cursor))?,
         // 最大品質のときだけロスレス (`write_to` と同じ設定)、それ以外は libwebp のロッシー
         ImageFormat::WebP => {

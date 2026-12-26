@@ -67,9 +67,9 @@ pub use image_load::{
     open_image_with_icc, validate_clipboard_rgba,
 };
 pub use image_output::{
-    OutputFormat, SaveError, SaveOptions, save_image, save_image_unique, save_image_unique_with,
-    save_image_with, save_trimmed_output, save_trimmed_output_with, trimmed_file_name,
-    trimmed_file_stem, trimmed_output_path,
+    OutputFormat, PngCompression, SaveError, SaveOptions, save_image, save_image_unique,
+    save_image_unique_with, save_image_with, save_trimmed_output, save_trimmed_output_with,
+    trimmed_file_name, trimmed_file_stem, trimmed_output_path,
 };
 pub use trim::{
     AspectFit, AspectRatio, AspectSkip, Margins, TrimBounds, TrimInfo, TrimOptions, TrimResult,

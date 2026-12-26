@@ -157,11 +157,20 @@ describe("Inspector の設定操作", () => {
     expect(commands()).toEqual([output({ [key]: 20 })]);
   });
 
+  it("PNG の圧縮を送る", () => {
+    open({ outputFormat: "Png" });
+    click("radio", "高圧縮");
+    expect(commands()).toEqual([output({ pngCompression: "High" })]);
+  });
+
   it("出力形式に関係ない品質は表示しない", () => {
     open({ outputFormat: "Png" });
     expect(screen.queryByRole("slider", { name: "JPEG 品質" })).toBeNull();
     expect(screen.queryByRole("slider", { name: "WebP 品質" })).toBeNull();
     expect(screen.queryByRole("slider", { name: "GIF 速度" })).toBeNull();
+    cleanup();
+    open({ outputFormat: "Jpeg" });
+    expect(screen.queryByRole("radiogroup", { name: "PNG 圧縮" })).toBeNull();
   });
 
   it("スポイトの開始と背景色の自動検出への復帰を送る", () => {

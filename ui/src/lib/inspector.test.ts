@@ -56,11 +56,11 @@ describe("パッチの組み立て", () => {
 
 describe("qualityControls", () => {
   it("出力形式ごとに品質スライダーを出し分けること", () => {
-    expect(qualityControls("Jpeg")).toEqual({ jpeg: true, webp: false, gif: false });
-    expect(qualityControls("Webp")).toEqual({ jpeg: false, webp: true, gif: false });
-    expect(qualityControls("Original")).toEqual({ jpeg: true, webp: true, gif: true });
-    expect(qualityControls("Gif")).toEqual({ jpeg: false, webp: false, gif: true });
-    expect(qualityControls("Png")).toEqual({ jpeg: false, webp: false, gif: false });
+    expect(qualityControls("Jpeg")).toEqual({ png: false, jpeg: true, webp: false, gif: false });
+    expect(qualityControls("Webp")).toEqual({ png: false, jpeg: false, webp: true, gif: false });
+    expect(qualityControls("Original")).toEqual({ png: true, jpeg: true, webp: true, gif: true });
+    expect(qualityControls("Gif")).toEqual({ png: false, jpeg: false, webp: false, gif: true });
+    expect(qualityControls("Png")).toEqual({ png: true, jpeg: false, webp: false, gif: false });
   });
 });
 

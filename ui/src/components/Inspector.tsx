@@ -459,7 +459,7 @@ function AspectControls({ s }: { s: Snapshot }) {
 // ======================================================================
 function OutputControls({ s }: { s: Snapshot }) {
   const p = s.prefs;
-  const { jpeg: showJpeg, webp: showWebp, gif: showGif } = qualityControls(p.outputFormat);
+  const { png: showPng, jpeg: showJpeg, webp: showWebp, gif: showGif } = qualityControls(p.outputFormat);
   return (
     <>
       <div className="field">
@@ -481,6 +481,23 @@ function OutputControls({ s }: { s: Snapshot }) {
           ))}
         </div>
       </div>
+      {showPng && (
+        <div className="field">
+          <div className="field-head">
+            <span title="PNG で保存するときの圧縮。どれを選んでも画質は変わらない">PNG 圧縮</span>
+          </div>
+          <Segmented
+            label="PNG 圧縮"
+            value={p.pngCompression}
+            onChange={(v) => send({ type: "setOutput", patch: { pngCompression: v } })}
+            options={[
+              { value: "Fast", label: "高速", title: "速く保存できるが、ファイルは大きくなる" },
+              { value: "Balanced", label: "標準", title: "速さとファイルサイズの釣り合いを取る" },
+              { value: "High", label: "高圧縮", title: "サイズを優先する。大きな画像は保存に時間がかかる。画像によっては標準より大きくなる" },
+            ]}
+          />
+        </div>
+      )}
       {showJpeg && (
         <Slider
           label="JPEG 品質"

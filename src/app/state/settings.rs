@@ -8,7 +8,7 @@ use crate::consts::{
     JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, PADDING_MAX, PADDING_MIN, SPECK_MAX,
     SPECK_MIN, TOL_MAX, TOL_MIN, WEBP_QUALITY_DEFAULT, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
 };
-use crate::image_output::OutputFormat;
+use crate::image_output::{OutputFormat, PngCompression};
 use crate::trim::{AspectFit, AspectRatio, Margins, TrimOptions, TrimSides};
 
 // ======================================================================
@@ -123,6 +123,8 @@ pub(in crate::app) struct Settings {
     pub webp_quality: u8,
     /// GIF 保存時の減色の速度 (1–30)。大きいほど速いが色の再現が粗くなることがある
     pub gif_speed: u8,
+    /// PNG 保存時の圧縮レベル
+    pub png_compression: PngCompression,
     /// 自動保存・一括トリミングで同名の既存ファイルを連番で避けず上書きする
     pub overwrite_output: bool,
 }
@@ -152,6 +154,7 @@ impl Default for Settings {
             jpeg_quality: JPEG_QUALITY_DEFAULT,
             webp_quality: WEBP_QUALITY_DEFAULT,
             gif_speed: GIF_SPEED_DEFAULT,
+            png_compression: PngCompression::default(),
             overwrite_output: false,
         }
     }

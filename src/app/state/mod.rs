@@ -36,7 +36,8 @@ pub(super) use self::update_state::{UpdateState, UpdateUiPhase, UpdateWorkerMsg}
 /// 終了時にワーカースレッドの完了を待つ上限
 ///
 /// 保存先の応答がない場合でも、非表示のウィンドウの裏でプロセスが残り続けないようにする
-const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// 読み込み上限の大きさの画像を高圧縮の PNG で保存しても打ち切らない長さにする
+const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 終了時のポーリング間隔
 const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);

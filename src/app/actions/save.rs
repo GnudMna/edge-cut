@@ -98,6 +98,7 @@ impl App {
             jpeg_quality: self.prefs.jpeg_quality,
             webp_quality: self.prefs.webp_quality,
             gif_speed: self.prefs.gif_speed,
+            png_compression: self.prefs.png_compression,
             overwrite: self.prefs.overwrite_output,
         }
     }
@@ -126,6 +127,7 @@ impl App {
             jpeg_quality: self.prefs.jpeg_quality,
             webp_quality: self.prefs.webp_quality,
             gif_speed: self.prefs.gif_speed,
+            png_compression: self.prefs.png_compression,
             overwrite: self.prefs.overwrite_output,
             dir: dir.clone(),
         };

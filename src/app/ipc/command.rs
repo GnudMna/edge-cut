@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::app::bundled::Bundled;
 use crate::app::state::{App, CloseConfirm, PreviewMode, ThemeMode};
-use crate::image_output::OutputFormat;
+use crate::image_output::{OutputFormat, PngCompression};
 use crate::trim::{AspectFit, Margins, TrimSides};
 
 // ======================================================================
@@ -145,6 +145,7 @@ pub(in crate::app) struct OutputPatch {
     pub jpeg_quality: Option<u8>,
     pub webp_quality: Option<u8>,
     pub gif_speed: Option<u8>,
+    pub png_compression: Option<PngCompression>,
     pub overwrite_output: Option<bool>,
 }
 
@@ -352,6 +353,9 @@ impl App {
         }
         if let Some(speed) = patch.gif_speed {
             self.prefs.gif_speed = speed;
+        }
+        if let Some(compression) = patch.png_compression {
+            self.prefs.png_compression = compression;
         }
         if let Some(overwrite) = patch.overwrite_output {
             self.prefs.overwrite_output = overwrite;

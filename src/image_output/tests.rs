@@ -139,6 +139,30 @@ fn save_image_with_applies_webp_quality() {
     assert_ne!(lossy.to_rgba8(), noisy);
 }
 
+/// PNG の圧縮レベルが出力サイズに反映され、どのレベルでも画素が変わらないこと
+#[test]
+fn save_image_with_applies_png_compression() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = DynamicImage::ImageRgb8(image::RgbImage::from_fn(256, 256, |x, y| {
+        let v = u8::try_from((x * x + y * 3) % 256).unwrap();
+        image::Rgb([v, v.wrapping_mul(7), v / 3])
+    }));
+    let save = |png_compression| {
+        let path = dir.path().join(format!("{png_compression:?}.png"));
+        let options = SaveOptions {
+            png_compression,
+            ..SaveOptions::default()
+        };
+        save_image_with(&img, None, None, &path, options).unwrap();
+        assert_eq!(image::open(&path).unwrap().to_rgb8(), img.to_rgb8());
+        std::fs::metadata(&path).unwrap().len()
+    };
+
+    let fast = save(PngCompression::Fast);
+    assert!(save(PngCompression::Balanced) < fast);
+    assert!(save(PngCompression::High) < fast);
+}
+
 /// GIF の速度が出力に反映され、範囲外の値は丸められること
 #[test]
 fn save_image_with_applies_gif_speed() {

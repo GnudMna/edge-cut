@@ -43,6 +43,7 @@ export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
       jpegQuality: 90,
       webpQuality: 80,
       gifSpeed: 10,
+      pngCompression: "Balanced",
       overwriteOutput: false,
       autoSave: false,
       autoSaveDir: "C:\\out",
