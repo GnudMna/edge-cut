@@ -42,7 +42,7 @@ function recordDrawnThemes(): (string | undefined)[] {
   return drawn;
 }
 
-const running = { running: true, processed: 0, total: 2, errors: [], aspectSkipped: [], errorsOpen: false };
+const running = { running: true, processed: 0, total: 2, errors: [], aspectSkipped: [], extraFramesDropped: [], errorsOpen: false };
 
 describe("App", () => {
   it("表示の準備ができたら ready を送る", () => {

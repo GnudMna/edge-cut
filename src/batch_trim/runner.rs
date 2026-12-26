@@ -23,6 +23,10 @@ use crate::image_output::{save_image_unique_with, save_trimmed_output_with, trim
 use crate::panic_message::catch_panic;
 use crate::trim::{AspectFit, AspectRatio, AspectSkip, apply_trim, detect_trim_with_options};
 
+/// 先頭の 1 フレームだけを保存したファイルの一覧に示す理由
+const EXTRA_FRAMES_REASON: &str =
+    "アニメーションまたは複数ページのため、2 枚目以降は保存していません";
+
 // ======================================================================
 // 一括処理
 // ======================================================================
@@ -35,6 +39,7 @@ use crate::trim::{AspectFit, AspectRatio, AspectSkip, apply_trim, detect_trim_wi
 /// 各ファイルの処理開始前にキャンセルフラグを確認し、処理中のファイルは完了まで続ける
 /// 出力パスが既存ファイルと衝突する場合は連番サフィックスで回避する
 /// アスペクト比の固定を適用できないファイルは適用せずに保存し、`aspect_skipped` に記録する
+/// アニメーション・複数ページのファイルは先頭の 1 フレームだけを保存し、`extra_frames_dropped` に記録する
 /// 上書き設定が有効でも、入力ファイルは上書きしない
 /// 1 ファイルの処理が panic した場合はそのファイルを `BatchFileError::Panic` として集計し、残りを続ける
 ///
@@ -46,7 +51,7 @@ use crate::trim::{AspectFit, AspectRatio, AspectSkip, apply_trim, detect_trim_wi
 /// * `on_progress`  - 各ファイル完了後に `(処理済み数, 総数)` で呼ばれる (呼び出し元スレッドで実行)
 ///
 /// # Returns
-/// * `BatchTrimResult` - 保存件数・連番回避件数・失敗一覧・アスペクト比の未適用一覧・キャンセル有無
+/// * `BatchTrimResult` - 保存件数・連番回避件数・失敗一覧・アスペクト比の未適用一覧・先頭フレームのみの保存一覧・キャンセル有無
 #[must_use]
 pub fn run_batch_trim(
     paths: &[PathBuf],
@@ -102,6 +107,8 @@ pub(super) struct SavedFile {
     pub renamed: bool,
     /// アスペクト比の固定を適用せずに保存した場合の理由
     pub aspect_skip: Option<AspectSkip>,
+    /// 2 枚目以降のフレーム (ページ) があり、先頭の 1 枚だけを保存したか
+    pub extra_frames_dropped: bool,
 }
 
 /// 1 ファイル分の処理を差し替えて一括処理する
@@ -174,11 +181,14 @@ pub(super) fn run_batch_with(
     let errors = label_by_input(paths, tally.errors);
     let aspect_skipped = label_by_input(paths, tally.aspect_skipped);
 
+    let extra_frames_dropped = label_by_input(paths, tally.extra_frames_dropped);
+
     BatchTrimResult {
         saved: tally.saved,
         renamed: tally.renamed,
         errors,
         aspect_skipped,
+        extra_frames_dropped,
         cancelled: queue.skipped.into_inner(),
         total,
         out_dir: out_dir.to_path_buf(),
@@ -272,6 +282,8 @@ struct Tally {
     errors: Vec<(usize, String)>,
     /// アスペクト比の固定を適用せずに保存したファイルの `(インデックス, 理由)`
     aspect_skipped: Vec<(usize, String)>,
+    /// 先頭の 1 フレームだけを保存したファイルの `(インデックス, 理由)`
+    extra_frames_dropped: Vec<(usize, String)>,
 }
 
 impl Tally {
@@ -285,6 +297,10 @@ impl Tally {
                 }
                 if let Some(skip) = file.aspect_skip {
                     self.aspect_skipped.push((index, skip.message().into()));
+                }
+                if file.extra_frames_dropped {
+                    self.extra_frames_dropped
+                        .push((index, EXTRA_FRAMES_REASON.into()));
                 }
             }
             Err(e) => self.errors.push((index, e.to_string())),
@@ -339,7 +355,7 @@ fn process_one(
             icc_profile,
             dpi,
             source_format,
-            ..
+            has_extra_frames,
         },
         _permit,
     ) = open_image_with_icc_reserving(path, |width, height, decoded_bytes| {
@@ -395,6 +411,7 @@ fn process_one(
         return Ok(SavedFile {
             renamed: nth > 1,
             aspect_skip: bounds.aspect_skip,
+            extra_frames_dropped: has_extra_frames,
         });
     }
     let (_, file_renamed) = save_trimmed_output_with(
@@ -410,6 +427,7 @@ fn process_one(
     Ok(SavedFile {
         renamed: file_renamed,
         aspect_skip: bounds.aspect_skip,
+        extra_frames_dropped: has_extra_frames,
     })
 }
 

@@ -722,6 +722,36 @@ fn batch_reports_files_saved_without_aspect() {
     }
 }
 
+/// 複数ページのファイルは先頭を保存したうえで、入力パスを記録すること
+#[test]
+fn batch_reports_files_saved_with_first_frame_only() {
+    let ws = TempDir::new();
+    let out = ws.path("out");
+    fs::create_dir_all(&out).expect("out dir");
+    let inputs = [ws.path("pages.tiff"), ws.path("still.png")];
+    let file = fs::File::create(&inputs[0]).expect("create tiff");
+    let mut encoder = tiff::encoder::TiffEncoder::new(file).expect("tiff encoder");
+    for _ in 0..2 {
+        encoder
+            .write_image::<tiff::encoder::colortype::Gray8>(2, 2, &[0; 4])
+            .expect("write page");
+    }
+    write_bordered_png(&inputs[1]);
+    let mut params = default_params();
+
+    // 上書きの有無で保存の経路が分かれる
+    for overwrite in [false, true] {
+        params.save_options.overwrite = overwrite;
+        let cancel = AtomicBool::new(false);
+        let result = run_batch_trim(&inputs, &out, params, &cancel, |_, _| {});
+
+        assert_eq!(result.saved, 2);
+        assert_eq!(result.errors, Vec::<String>::new());
+        assert_eq!(result.extra_frames_dropped.len(), 1);
+        assert!(result.extra_frames_dropped[0].starts_with(&format!("{}: ", inputs[0].display())));
+    }
+}
+
 /// 空の入力では何もせず正常終了すること
 #[test]
 fn batch_empty_input_finishes_immediately() {

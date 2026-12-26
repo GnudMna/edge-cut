@@ -107,6 +107,7 @@ impl App {
 
         self.batch.last_error_details.clear();
         self.batch.last_aspect_skipped.clear();
+        self.batch.last_extra_frames_dropped.clear();
         self.batch.errors_open = false;
         self.batch.skipped_inputs = skipped;
         self.batch.last_output_dir = Some(out_dir.clone());
@@ -176,6 +177,7 @@ impl App {
                     self.status = format!("{}{note}", result.summary());
                     self.batch.last_error_details = result.errors;
                     self.batch.last_aspect_skipped = result.aspect_skipped;
+                    self.batch.last_extra_frames_dropped = result.extra_frames_dropped;
                     // 件数が多いとステータスバーでは読めないため、失敗や未適用があれば一覧を自動で開く
                     self.batch.errors_open = self.batch.has_report();
                     done = true;
@@ -190,6 +192,7 @@ impl App {
                     self.status = "一括トリミングが異常終了しました".into();
                     self.batch.last_error_details.clear();
                     self.batch.last_aspect_skipped.clear();
+                    self.batch.last_extra_frames_dropped.clear();
                     self.batch.errors_open = false;
                     done = true;
                     break;
@@ -300,6 +303,24 @@ mod tests {
         app.poll_batch_result();
 
         assert_eq!(app.batch.last_aspect_skipped, ["a.png: 理由"]);
+        assert!(app.batch.errors_open);
+    }
+
+    /// 先頭の 1 フレームだけを保存したファイルがあれば、失敗がなくても完了時に一覧を開くこと
+    #[test]
+    fn poll_batch_result_opens_list_for_extra_frames_dropped() {
+        let mut app = App::default();
+        let (tx, rx) = mpsc::channel();
+        app.batch.rx = Some(rx);
+        app.batch.running = true;
+        let mut result = BatchTrimResult::fatal(PathBuf::from("out"), "");
+        result.fatal_error = None;
+        result.extra_frames_dropped = vec!["a.gif: 理由".into()];
+        tx.send(BatchProgress::Finished(result)).unwrap();
+
+        app.poll_batch_result();
+
+        assert_eq!(app.batch.last_extra_frames_dropped, ["a.gif: 理由"]);
         assert!(app.batch.errors_open);
     }
 

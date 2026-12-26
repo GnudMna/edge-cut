@@ -182,6 +182,8 @@ pub(in crate::app) struct BatchView {
     pub errors: Vec<String>,
     /// 直近の一括トリミングでアスペクト比の固定を適用せずに保存したファイルとその理由
     pub aspect_skipped: Vec<String>,
+    /// 直近の一括トリミングで先頭の 1 フレームだけを保存したファイルとその理由
+    pub extra_frames_dropped: Vec<String>,
     /// エラー一覧を表示中か
     pub errors_open: bool,
 }
@@ -355,6 +357,7 @@ impl App {
                 total: self.batch.progress.1,
                 errors: self.batch.last_error_details.clone(),
                 aspect_skipped: self.batch.last_aspect_skipped.clone(),
+                extra_frames_dropped: self.batch.last_extra_frames_dropped.clone(),
                 errors_open: self.batch.errors_open,
             },
             update: UpdateView {

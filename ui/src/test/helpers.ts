@@ -52,7 +52,7 @@ export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     image: null,
     background: { color: null, manual: false, picking: false },
     busy: { trimming: false, saving: false, loading: false, dialog: false, canOutput: false },
-    batch: { running: false, processed: 0, total: 0, errors: [], aspectSkipped: [], errorsOpen: false },
+    batch: { running: false, processed: 0, total: 0, errors: [], aspectSkipped: [], extraFramesDropped: [], errorsOpen: false },
     update: { open: false, applyBlocked: false, phase: { kind: "idle" } },
     closeConfirm: false,
     bundled: { docs: true, license: true, thirdPartyNotices: true },

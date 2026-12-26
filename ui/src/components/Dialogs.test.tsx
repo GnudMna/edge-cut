@@ -79,7 +79,7 @@ describe("Dialogs", () => {
   });
 
   it("終了処理中も一括処理を中止できる", () => {
-    const batch = { running: true, processed: 1, total: 3, errors: [], aspectSkipped: [], errorsOpen: false };
+    const batch = { running: true, processed: 1, total: 3, errors: [], aspectSkipped: [], extraFramesDropped: [], errorsOpen: false };
     render(<Dialogs s={snapshot({ batch, update: { open: true, applyBlocked: true, phase: { kind: "exiting" } } })} />);
     // Enter の押下で意図せず中止しないよう、フォーカスしない
     expect(document.activeElement?.textContent).not.toBe("一括トリミングを中止");
@@ -95,14 +95,21 @@ describe("Dialogs", () => {
   });
 
   it("アスペクト比を固定できなかったファイルだけでも一覧にする", () => {
-    const batch = { running: false, processed: 1, total: 1, errors: [], aspectSkipped: ["c.png"], errorsOpen: true };
+    const batch = { running: false, processed: 1, total: 1, errors: [], aspectSkipped: ["c.png"], extraFramesDropped: [], errorsOpen: true };
     render(<Dialogs s={snapshot({ batch })} />);
     expect(screen.queryByText("一括トリミングの確認事項")).not.toBeNull();
     expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["c.png"]);
   });
 
+  it("先頭フレームのみ保存したファイルだけでも一覧にする", () => {
+    const batch = { running: false, processed: 1, total: 1, errors: [], aspectSkipped: [], extraFramesDropped: ["d.gif"], errorsOpen: true };
+    render(<Dialogs s={snapshot({ batch })} />);
+    expect(screen.queryByText("一括トリミングの確認事項")).not.toBeNull();
+    expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["d.gif"]);
+  });
+
   it("一括トリミングのエラーを一覧にする", () => {
-    const batch = { running: false, processed: 2, total: 2, errors: ["a.png", "b.png"], aspectSkipped: [], errorsOpen: true };
+    const batch = { running: false, processed: 2, total: 2, errors: ["a.png", "b.png"], aspectSkipped: [], extraFramesDropped: [], errorsOpen: true };
     render(<Dialogs s={snapshot({ batch })} />);
     expect(screen.getAllByRole("listitem").map((li) => li.textContent)).toEqual(["a.png", "b.png"]);
   });

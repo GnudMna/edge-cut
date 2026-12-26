@@ -54,7 +54,7 @@ describe("TitleBar の操作", () => {
   });
 
   it("一括処理中は中止ボタンに切り替える", () => {
-    render(<TitleBar s={snapshot({ batch: { running: true, processed: 0, total: 1, errors: [], aspectSkipped: [], errorsOpen: false } })} />);
+    render(<TitleBar s={snapshot({ batch: { running: true, processed: 0, total: 1, errors: [], aspectSkipped: [], extraFramesDropped: [], errorsOpen: false } })} />);
     expect(screen.queryByText("一括トリミング")).toBeNull();
     fireEvent.click(screen.getByText("中止"));
     expect(commands()).toEqual([{ type: "cancelBatch" }]);

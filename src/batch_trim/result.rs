@@ -46,6 +46,10 @@ pub struct BatchTrimResult {
     ///
     /// 対象のファイルは `saved` にも含む
     pub aspect_skipped: Vec<String>,
+    /// アニメーション・複数ページのうち先頭の 1 フレームだけを保存したファイルごとのメッセージ (`{入力パス}: {理由}`)
+    ///
+    /// 対象のファイルは `saved` にも含む
+    pub extra_frames_dropped: Vec<String>,
     /// ユーザーにより途中キャンセルされたか
     pub cancelled: bool,
     /// 対象ファイル総数
@@ -72,6 +76,7 @@ impl BatchTrimResult {
             renamed: 0,
             errors: Vec::new(),
             aspect_skipped: Vec::new(),
+            extra_frames_dropped: Vec::new(),
             cancelled: false,
             total: 0,
             out_dir,
@@ -102,6 +107,12 @@ impl BatchTrimResult {
             notes.push(format!(
                 "{} 件はアスペクト比を固定できず",
                 self.aspect_skipped.len()
+            ));
+        }
+        if !self.extra_frames_dropped.is_empty() {
+            notes.push(format!(
+                "{} 件は先頭の 1 フレームのみ保存",
+                self.extra_frames_dropped.len()
             ));
         }
         let trailing_notes = notes
@@ -162,6 +173,7 @@ mod tests {
             renamed: 0,
             errors: vec!["a.png: err1".into(), "b.png: err2".into()],
             aspect_skipped: Vec::new(),
+            extra_frames_dropped: Vec::new(),
             cancelled: false,
             total: 3,
             out_dir: PathBuf::from("/out"),
@@ -171,6 +183,17 @@ mod tests {
         assert!(msg.contains("2 件エラー"));
         assert!(msg.contains("先頭: a.png: err1"));
         assert!(!msg.contains("b.png: err2"));
+    }
+
+    /// 先頭の 1 フレームだけを保存した件数を要約に含めること
+    #[test]
+    fn summary_reports_extra_frames_dropped_count() {
+        let mut result = BatchTrimResult::fatal(PathBuf::from("/out"), "");
+        result.fatal_error = None;
+        result.saved = 1;
+        result.total = 1;
+        result.extra_frames_dropped = vec!["a.gif: 理由".into()];
+        assert!(result.summary().contains("1 件は先頭の 1 フレームのみ保存"));
     }
 
     /// アスペクト比を適用できなかった件数を、完了・エラー・キャンセルのいずれの要約にも含めること

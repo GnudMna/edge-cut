@@ -10,8 +10,8 @@ export function Dialogs({ s }: { s: Snapshot }) {
   return (
     <>
       {s.update.open && <UpdateDialog s={s} />}
-      {s.batch.errorsOpen && s.batch.errors.length + s.batch.aspectSkipped.length > 0 && (
-        <BatchReportDialog errors={s.batch.errors} aspectSkipped={s.batch.aspectSkipped} />
+      {s.batch.errorsOpen && s.batch.errors.length + s.batch.aspectSkipped.length + s.batch.extraFramesDropped.length > 0 && (
+        <BatchReportDialog errors={s.batch.errors} aspectSkipped={s.batch.aspectSkipped} extraFramesDropped={s.batch.extraFramesDropped} />
       )}
       {s.closeConfirm && <CloseConfirmDialog />}
     </>
@@ -143,7 +143,9 @@ function UpdateDialog({ s }: { s: Snapshot }) {
   }
 }
 
-function BatchReportDialog({ errors, aspectSkipped }: { errors: string[]; aspectSkipped: string[] }) {
+type BatchReportProps = { errors: string[]; aspectSkipped: string[]; extraFramesDropped: string[] };
+
+function BatchReportDialog({ errors, aspectSkipped, extraFramesDropped }: BatchReportProps) {
   const close = () => send({ type: "closeBatchErrors" });
   const failed = errors.length > 0;
   return (
@@ -155,7 +157,7 @@ function BatchReportDialog({ errors, aspectSkipped }: { errors: string[]; aspect
       onClose={close}
       actions={
         <>
-          <Button icon="copy" onClick={() => void navigator.clipboard?.writeText([...errors, ...aspectSkipped].join("\n"))}>
+          <Button icon="copy" onClick={() => void navigator.clipboard?.writeText([...errors, ...aspectSkipped, ...extraFramesDropped].join("\n"))}>
             すべてコピー
           </Button>
           <Button variant="primary" onClick={close}>
@@ -167,6 +169,9 @@ function BatchReportDialog({ errors, aspectSkipped }: { errors: string[]; aspect
       {failed && <ReportList summary={`${errors.length} 件のファイルが失敗した`} entries={errors} />}
       {aspectSkipped.length > 0 && (
         <ReportList summary={`${aspectSkipped.length} 件のファイルはアスペクト比を固定せずに保存した`} entries={aspectSkipped} />
+      )}
+      {extraFramesDropped.length > 0 && (
+        <ReportList summary={`${extraFramesDropped.length} 件のファイルは先頭の 1 フレーム (ページ) だけを保存した`} entries={extraFramesDropped} />
       )}
     </Dialog>
   );
