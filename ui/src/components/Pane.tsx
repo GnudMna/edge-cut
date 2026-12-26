@@ -2,7 +2,7 @@
 //
 // 元画像のプレビュー画像 (大きな画像は縮小済み) を canvas に描き、トリミング後の表示も同じ画像から切り出す
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { cssColor, rgbHex } from "../lib/format";
 import {
@@ -89,6 +89,14 @@ export function Pane({ kind, bitmap, width, height, trim, view: requested, onVie
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+
+  // OS の配色が変わると CSS 変数だけが切り替わるため、再描画して canvas の色を合わせる
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+    scheme.addEventListener("change", redraw);
+    return () => scheme.removeEventListener("change", redraw);
   }, []);
 
   // スポイトで色を読むため、プレビュー画像を読み取り用の canvas に写しておく

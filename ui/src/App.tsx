@@ -1,6 +1,6 @@
 // 画面全体の組み立て・テーマ・キーボードショートカット
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { send, useSnapshot } from "./bridge";
 import { Dialogs } from "./components/Dialogs";
@@ -41,7 +41,8 @@ export function App() {
 /** 配色テーマを `<html data-theme>` に反映する (`System` のときは OS の設定に任せる) */
 function useTheme(s: Snapshot | null) {
   const theme = s?.prefs.theme;
-  useEffect(() => {
+  // プレビューの canvas は描画の副作用で配色を読むため、子のどの `useEffect` よりも先に反映する
+  useLayoutEffect(() => {
     const root = document.documentElement;
     if (!theme || theme === "System") delete root.dataset.theme;
     else root.dataset.theme = theme === "Dark" ? "dark" : "light";

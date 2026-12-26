@@ -19,6 +19,8 @@ export function stubPaneEnvironment(): void {
       }
     },
   );
+  const colorScheme = new EventTarget();
+  vi.stubGlobal("matchMedia", () => colorScheme);
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
   vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 400, 300));
   HTMLElement.prototype.setPointerCapture = () => {};
