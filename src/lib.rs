@@ -27,6 +27,7 @@
 //! | [`batch_trim`] | 複数ファイルの一括トリミング |
 //! | [`consts`] | 上限値・対応拡張子などの定数 |
 //! | [`app`] | wry / tao と React (TypeScript) による GUI (本体 `app::run`、更新プログラム `app::run_updater`) |
+//! | `color` | ICC プロファイルから sRGB への色変換 (クレート内部用) |
 //! | `panic_hook` | panic のログ記録と UI スレッドでのダイアログ通知 (クレート内部用) |
 //! | `panic_message` | panic の捕捉とメッセージ取り出し (クレート内部用) |
 //! | `update` | GitHub Releases による更新確認・署名検証、更新プログラムの進行・無人インストール・ポータブル版の差し替え |
@@ -44,6 +45,7 @@ pub mod trim;
 
 pub mod app;
 
+mod color;
 mod install_layout;
 mod panic_hook;
 mod panic_message;

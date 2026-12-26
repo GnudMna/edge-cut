@@ -8,6 +8,7 @@ Rust 2024 edition のデスクトップ GUI アプリ。ウィンドウは `tao`
 | :--- | :--- |
 | `src/trim/` | 背景色検出・余白除去のコアロジック (下表) |
 | `src/image_load.rs` | サイズ上限付きの安全な画像読み込み (EXIF Orientation の反映・ICC プロファイルと解像度の取得・複数フレームの検出を含む) |
+| `src/color.rs` | ICC プロファイル (RGB / GRAY) から sRGB への色変換 (`moxcms`)。プレビュー・コピー・BMP / GIF の保存で共用する |
 | `src/dpi.rs` | 解像度 (DPI) の型。PNG `pHYs` / JPEG JFIF・EXIF / TIFF 解像度タグからの読み取りと、PNG / TIFF のエンコード済みバイト列への書き込み (JPEG は `image` のエンコーダ経由) |
 | `src/image_output/` | 出力形式の決定・画像保存・出力パス生成 (下表) |
 | `src/batch_trim/` | 複数ファイルの一括トリミング (下表) |
@@ -41,7 +42,7 @@ Rust 2024 edition のデスクトップ GUI アプリ。ウィンドウは `tao`
 | :--- | :--- |
 | `format` | 出力形式 (`OutputFormat`) |
 | `save` | 保存オプション (`SaveOptions`)・上書き保存・連番保存 (衝突時は連番サフィックス) |
-| `encode` | 形式に合わせた変換 (JPEG の透過合成など)・エンコード・ICC プロファイルの再埋め込み |
+| `encode` | 形式に合わせた変換 (JPEG の透過合成など)・エンコード・ICC プロファイルの再埋め込み (BMP / GIF は sRGB への変換) |
 | `webp_lossy` | ロッシー WebP のエンコード (libwebp)・ICC プロファイルの `ICCP` チャンク挿入 |
 | `temp_file` | 同じディレクトリへ書いてから置き換える一時ファイル |
 | `path` | 出力ファイル名・パスの生成 |
@@ -72,7 +73,7 @@ Rust 2024 edition のデスクトップ GUI アプリ。ウィンドウは `tao`
 | `actions/` | 操作。`dialog` / `load` / `io_result` / `trim` / `save` / `clipboard` / `batch` / `drop` / `app_update` に責務ごとに分割 (`test_helpers` はテスト用の `App` の組み立て) |
 | `trim_worker` / `clipboard_worker` / `load_worker` | プレビュー用・コピーと貼り付け用・画像読み込み用の常駐ワーカースレッド。`clipboard_worker` はコピー時に ICC プロファイルから sRGB へ変換する (クリップボードはプロファイルを運べないため) |
 | `save_dir` | 自動保存先の既定パスの決定 (Windows の既知のフォルダ) |
-| `image_convert` | プレビュー画像の変換。長辺が上限を超える画像の縮小と、RGB / GRAY の ICC プロファイルから sRGB への色変換 (`moxcms`。コピーでも共用) を行う |
+| `image_convert` | プレビュー画像の変換。長辺が上限を超える画像の縮小と、sRGB への色変換 (`src/color.rs`) を行う |
 | `icon` | ウィンドウのアイコンの読み込み |
 
 `ui/` の構成:

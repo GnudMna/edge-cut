@@ -1,6 +1,6 @@
 //! 保存形式に合わせた画像のエンコード
 //!
-//! JPEG の透過合成、エンコーダ非対応のカラータイプの変換、ICC プロファイルと解像度の再埋め込み、
+//! JPEG の透過合成、BMP / GIF の sRGB への色変換、エンコーダ非対応のカラータイプの変換、ICC プロファイルと解像度の再埋め込み、
 //! WebP のロスレス / ロッシーの切り替え、GIF の減色の速度の指定を担う。
 
 use std::borrow::Cow;
@@ -19,6 +19,7 @@ use image::{
 use super::error::SaveError;
 use super::save::SaveOptions;
 use super::webp_lossy::encode_lossy;
+use crate::color::{convert_rgb_to_srgb, convert_to_srgb, gray_to_srgb_table};
 use crate::consts::{JPEG_FLATTEN_BACKGROUND, WEBP_QUALITY_MAX};
 use crate::dpi::{Dpi, embed_png, embed_tiff};
 
@@ -28,8 +29,9 @@ use crate::dpi::{Dpi, embed_png, embed_tiff};
 /// 画像を指定形式でメモリ上にエンコードする
 ///
 /// ICC プロファイルを埋め込める形式はエンコーダを直接生成して設定する
-/// GIF は減色の速度を指定するためにエンコーダを直接生成し、プロファイルは破棄する
-/// それ以外の形式は `DynamicImage::write_to` に任せ、プロファイルは破棄する
+/// BMP / GIF はプロファイルを埋め込まない代わりに、画素を sRGB へ変換してから書く
+/// GIF は減色の速度を指定するためにエンコーダを直接生成する
+/// それ以外の形式は `DynamicImage::write_to` に任せる
 /// 解像度は JPEG ではエンコーダへ設定し、PNG / TIFF ではエンコード後のバイト列へ書き足す
 pub(super) fn encode_image(
     img: &DynamicImage,
@@ -40,6 +42,11 @@ pub(super) fn encode_image(
 ) -> Result<Vec<u8>, SaveError> {
     let mut buf = Vec::new();
     let mut cursor = Cursor::new(&mut buf);
+    let converted = match icc_profile {
+        Some(icc) if matches!(format, ImageFormat::Bmp | ImageFormat::Gif) => to_srgb(img, icc),
+        _ => Cow::Borrowed(img),
+    };
+    let img = converted.as_ref();
     let img = if format == ImageFormat::Jpeg {
         to_jpeg_compatible(img)
     } else {
@@ -88,6 +95,46 @@ pub(super) fn encode_image(
         }
     }
     Ok(buf)
+}
+
+/// ICC プロファイルを埋め込めない形式向けに、画素を sRGB へ変換する
+///
+/// 変換後は 8bit になる。グレースケールと透過の有無は元画像のまま保つ
+/// 一括トリミングのメモリ見積もりに収めるため、出力と同じ形式の複製 1 つだけをその場で変換する
+///
+/// # Arguments
+/// * `img`         - 変換元の画像
+/// * `icc_profile` - 元画像の ICC プロファイル
+///
+/// # Returns
+/// * `Cow<DynamicImage>` - 変換した画像。色空間が合わない、または変換できないプロファイルでは元の画像
+fn to_srgb<'a>(img: &'a DynamicImage, icc_profile: &[u8]) -> Cow<'a, DynamicImage> {
+    if !icc_matches_color(icc_profile, img) {
+        return Cow::Borrowed(img);
+    }
+    let converted = match (img.color().has_color(), img.color().has_alpha()) {
+        (true, true) => {
+            let mut rgba = img.to_rgba8();
+            convert_to_srgb(&mut rgba, icc_profile).then_some(DynamicImage::ImageRgba8(rgba))
+        }
+        (true, false) => {
+            let mut rgb = img.to_rgb8();
+            convert_rgb_to_srgb(&mut rgb, icc_profile).then_some(DynamicImage::ImageRgb8(rgb))
+        }
+        (false, has_alpha) => gray_to_srgb_table(icc_profile).map(|table| {
+            let apply = |l: &mut u8| *l = table[usize::from(*l)];
+            if has_alpha {
+                let mut gray = img.to_luma_alpha8();
+                gray.pixels_mut().for_each(|px| apply(&mut px.0[0]));
+                DynamicImage::ImageLumaA8(gray)
+            } else {
+                let mut gray = img.to_luma8();
+                gray.pixels_mut().for_each(|px| apply(&mut px.0[0]));
+                DynamicImage::ImageLuma8(gray)
+            }
+        }),
+    };
+    converted.map_or(Cow::Borrowed(img), Cow::Owned)
 }
 
 /// 色空間が合う場合のみ ICC プロファイルを設定してエンコードする
@@ -272,6 +319,40 @@ mod tests {
         assert_eq!(
             to_encoder_compatible(&gray, ImageFormat::Gif).color(),
             ColorType::Rgb8
+        );
+    }
+
+    /// sRGB への変換でカラータイプとアルファを保つこと
+    #[test]
+    fn to_srgb_keeps_color_type_and_alpha() {
+        let p3 = moxcms::ColorProfile::new_display_p3().encode().unwrap();
+        let linear = moxcms::ColorProfile::new_gray_with_gamma(1.0)
+            .encode()
+            .unwrap();
+        let rgba = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            2,
+            2,
+            image::Rgba([200, 100, 50, 128]),
+        ));
+        let rgb = DynamicImage::ImageRgb8(rgba.to_rgb8());
+        let luma_alpha = DynamicImage::ImageLumaA8(image::GrayAlphaImage::from_pixel(
+            2,
+            2,
+            image::LumaA([128, 100]),
+        ));
+
+        for (img, icc) in [(&rgba, &p3), (&rgb, &p3), (&luma_alpha, &linear)] {
+            let converted = to_srgb(img, icc);
+            assert_eq!(converted.color(), img.color());
+            let before = img.to_rgba8().get_pixel(0, 0).0;
+            let after = converted.to_rgba8().get_pixel(0, 0).0;
+            assert_ne!(after[..3], before[..3], "{:?}", img.color());
+            assert_eq!(after[3], before[3], "{:?}", img.color());
+        }
+        // RGB の経路は RGBA の経路と同じ色になる
+        assert_eq!(
+            to_srgb(&rgb, &p3).to_rgb8(),
+            DynamicImage::ImageRgba8(to_srgb(&rgba, &p3).to_rgba8()).to_rgb8()
         );
     }
 

@@ -13,9 +13,9 @@ use std::thread::{self, JoinHandle};
 
 use image::DynamicImage;
 
-use super::image_convert::convert_to_srgb;
 use super::state::IoMsg;
 use super::waker::Waker;
+use crate::color::convert_to_srgb;
 use crate::image_load::{check_dimensions, validate_clipboard_rgba};
 use crate::panic_message::catch_panic;
 use crate::trim::{TrimInfo, apply_trim};

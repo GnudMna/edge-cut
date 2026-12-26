@@ -448,6 +448,82 @@ fn save_image_flattens_gray_alpha_for_jpeg() {
     assert!(right < 15, "right = {right}");
 }
 
+/// BMP / GIF は ICC プロファイルに従って画素を sRGB へ変換して保存すること
+///
+/// プロファイルを埋め込める PNG の画素は変換しない
+#[test]
+fn save_image_converts_pixels_to_srgb_for_bmp_and_gif() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    let icc = moxcms::ColorProfile::new_display_p3()
+        .encode()
+        .expect("プロファイル");
+    let source = [200, 100, 50, 255];
+    let img = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 8, image::Rgba(source)));
+    let mut expected = img.to_rgba8();
+    assert!(crate::color::convert_to_srgb(&mut expected, &icc));
+    let expected = expected.get_pixel(0, 0).0;
+    assert_ne!(expected, source);
+
+    for (name, pixel) in [
+        ("out.bmp", expected),
+        ("out.gif", expected),
+        ("out.png", source),
+    ] {
+        let path = dir.path().join(name);
+        save_image(&img, Some(&icc), None, &path).expect("保存");
+        let loaded = open_image_with_icc(&path).expect("再読み込み");
+        assert_eq!(loaded.image.to_rgba8().get_pixel(0, 0).0, pixel, "{name}");
+    }
+}
+
+/// グレースケール画像は sRGB へ変換しても 8bit グレーの BMP で保存すること
+#[test]
+fn save_image_keeps_gray_bmp_after_srgb_conversion() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    let icc = moxcms::ColorProfile::new_gray_with_gamma(1.0)
+        .encode()
+        .expect("プロファイル");
+    let img = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(8, 8, image::Luma([128])));
+
+    let path = dir.path().join("out.bmp");
+    save_image(&img, Some(&icc), None, &path).expect("保存");
+
+    // ビット深度は BMP ヘッダで確認する
+    let bytes = std::fs::read(&path).expect("読み込み");
+    assert_eq!(u16::from_le_bytes([bytes[28], bytes[29]]), 8);
+    // リニア 0.5 は sRGB で約 188 になる
+    let loaded = open_image_with_icc(&path).expect("再読み込み");
+    let value = loaded.image.to_luma8().get_pixel(0, 0).0[0];
+    assert!(value > 128 + 40, "value = {value}");
+}
+
+/// 色空間が合わないプロファイルでは BMP / GIF の画素を変換しないこと
+#[test]
+fn save_image_keeps_pixels_for_mismatched_icc_in_bmp_and_gif() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    let gray_icc = moxcms::ColorProfile::new_gray_with_gamma(1.0)
+        .encode()
+        .expect("プロファイル");
+    let rgb_icc = moxcms::ColorProfile::new_display_p3()
+        .encode()
+        .expect("プロファイル");
+    let color = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+        8,
+        8,
+        image::Rgba([200, 100, 50, 255]),
+    ));
+    let gray = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(8, 8, image::Luma([128])));
+
+    for (img, icc) in [(&color, &gray_icc), (&gray, &rgb_icc)] {
+        for name in ["out.bmp", "out.gif"] {
+            let path = dir.path().join(name);
+            save_image(img, Some(icc), None, &path).expect("保存");
+            let loaded = open_image_with_icc(&path).expect("再読み込み");
+            assert_eq!(loaded.image.to_rgba8(), img.to_rgba8(), "{name}");
+        }
+    }
+}
+
 /// ICC 非対応形式ではプロファイルを破棄して保存に成功すること
 #[test]
 fn save_image_ignores_icc_for_unsupported_format() {
