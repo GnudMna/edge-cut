@@ -4,6 +4,7 @@
 //! 終了の依頼は標準出力へ `exit` 行を、依頼の取り下げは `cancel-exit` 行を書いて伝える (`session` と対になる)
 
 use std::ffi::OsString;
+use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
@@ -13,7 +14,9 @@ use std::time::{Duration, Instant};
 use super::check::check_for_update;
 use super::error::UpdateError;
 use super::flow::{AppStop, Ops};
-use super::install::{application_folder, install_msi, install_portable, launch_app};
+use super::install::{
+    application_folder, ensure_writable, install_msi, install_portable, launch_app,
+};
 use super::prepare::{is_exe_in_use, prepare_update, remove_work_dir};
 use super::session::{ARG_INSTALL_DIR, ARG_LOG_DIR, EXIT_CANCEL_LINE, EXIT_REQUEST_LINE};
 use super::types::{
@@ -121,8 +124,11 @@ impl Ops for SystemOps {
     }
 
     fn ensure_updatable(&mut self) -> Result<(), UpdateError> {
-        if self.kind == UpdatePackageKind::Msi {
-            self.application_folder = Some(application_folder(&self.install_dir)?);
+        match self.kind {
+            UpdatePackageKind::Msi => {
+                self.application_folder = Some(application_folder(&self.install_dir)?);
+            }
+            UpdatePackageKind::PortableZip => ensure_writable(&self.install_dir)?,
         }
         Ok(())
     }
@@ -206,6 +212,8 @@ fn send_line(to_app: &mut impl Write, line: &str) {
 ///
 /// パイプが閉じてもプロセスの後片付けが終わるまでは実行ファイルを差し替えられないため
 fn wait_exe_released(exe: &Path, deadline: Instant) -> Result<(), UpdateError> {
+    // 読み取り専用属性があると起動中でも共有違反にならず、使用中と判定できないため先に外す
+    clear_read_only(exe);
     while is_exe_in_use(exe) {
         if Instant::now() >= deadline {
             return Err(UpdateError::ExitTimeout);
@@ -215,12 +223,29 @@ fn wait_exe_released(exe: &Path, deadline: Instant) -> Result<(), UpdateError> {
     Ok(())
 }
 
+/// 読み取り専用属性を外す (外せない場合は何もしない)
+#[expect(
+    clippy::permissions_set_readonly_false,
+    reason = "対応 OS は Windows のみで、外すのは読み取り専用属性だけ"
+)]
+fn clear_read_only(path: &Path) {
+    let Ok(metadata) = fs::metadata(path) else {
+        return;
+    };
+    let mut permissions = metadata.permissions();
+    if permissions.readonly() {
+        permissions.set_readonly(false);
+        let _ = fs::set_permissions(path, permissions);
+    }
+}
+
 // ======================================================================
 // テスト
 // ======================================================================
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::fs::OpenOptions;
+    use std::os::windows::fs::OpenOptionsExt;
 
     use super::*;
 
@@ -310,6 +335,30 @@ mod tests {
         let running = std::env::current_exe().expect("current exe");
         assert_eq!(
             wait_exe_released(&running, Instant::now()),
+            Err(UpdateError::ExitTimeout)
+        );
+    }
+
+    /// 読み取り専用属性の付いた実行ファイルでも、使用中の間は解放を待つこと
+    #[test]
+    fn wait_exe_released_waits_for_read_only_exe_in_use() {
+        const FILE_SHARE_READ: u32 = 1;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let exe = tmp.path().join(APP_EXE_NAME);
+        fs::write(&exe, b"x").expect("exe");
+        let mut permissions = fs::metadata(&exe).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&exe, permissions).expect("set read only");
+        // 書き込みの共有を拒んで開き、起動中の実行ファイルと同じ状態にする
+        let _running = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&exe)
+            .expect("open exe");
+
+        assert_eq!(
+            wait_exe_released(&exe, Instant::now()),
             Err(UpdateError::ExitTimeout)
         );
     }

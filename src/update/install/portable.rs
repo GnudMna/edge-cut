@@ -62,6 +62,24 @@ pub(crate) fn install_portable(source_dir: &Path, install_dir: &Path) -> Result<
 // ======================================================================
 // 検証
 // ======================================================================
+/// 実行フォルダのファイルを差し替えられるか、退避フォルダを作って確かめる
+///
+/// 本体を終了させた後に失敗しないよう、ダウンロードの前に呼ぶ。作ったフォルダは残さない
+///
+/// # Arguments
+/// * `install_dir` - 本体の実行フォルダ
+///
+/// # Returns
+/// * `Result<(), UpdateError>` - フォルダの作成か削除ができない場合は `InstallDirNotWritable`
+pub(crate) fn ensure_writable(install_dir: &Path) -> Result<(), UpdateError> {
+    unused_backup_dir(install_dir)
+        .and_then(|probe| {
+            fs::create_dir(&probe)?;
+            fs::remove_dir(&probe)
+        })
+        .map_err(|_| UpdateError::InstallDirNotWritable)
+}
+
 /// 差し替え元・先がポータブル版の前提を満たすか確かめ、正規化したパスを返す
 ///
 /// 差し替え先は `portable` マーカーと `EdgeCut.exe` を持つ既存のフォルダに限る
@@ -395,6 +413,47 @@ mod tests {
         assert_eq!(read(&leftover), "app 0");
         // 今回使った退避フォルダは残さない
         assert!(!install.join(format!("{BACKUP_DIR_NAME}-2")).exists());
+    }
+
+    /// 読み取り専用属性のファイルがあっても差し替えること
+    #[test]
+    fn install_portable_replaces_read_only_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let (source, install) = (tmp.path().join("new"), tmp.path().join("app"));
+        portable(&source, "2");
+        portable(&install, "1");
+        for name in [APP_EXE_NAME, UPDATER_EXE_NAME, PORTABLE_MARKER_FILE] {
+            let path = install.join(name);
+            let mut permissions = fs::metadata(&path).expect("metadata").permissions();
+            permissions.set_readonly(true);
+            fs::set_permissions(&path, permissions).expect("set read only");
+        }
+
+        install_portable(&source, &install).expect("install");
+
+        // 新しい版になり、読み取り専用の旧ファイルを退避したフォルダも残らない
+        assert_eq!(read(&install.join(APP_EXE_NAME)), "app 2");
+        assert!(!install.join(BACKUP_DIR_NAME).exists());
+    }
+
+    /// 書き込めるフォルダは確認に通り、確認用のフォルダを残さないこと
+    #[test]
+    fn ensure_writable_leaves_nothing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        assert_eq!(ensure_writable(tmp.path()), Ok(()));
+        assert_eq!(fs::read_dir(tmp.path()).expect("read dir").count(), 0);
+    }
+
+    /// フォルダを作れない実行フォルダは書き込めないと判定すること
+    #[test]
+    fn ensure_writable_rejects_unwritable_dir() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+
+        assert_eq!(
+            ensure_writable(&tmp.path().join("missing")),
+            Err(UpdateError::InstallDirNotWritable)
+        );
     }
 
     /// ポータブル版でない差し替え先や入れ子のフォルダを拒否すること
