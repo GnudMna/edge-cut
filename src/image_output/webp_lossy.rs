@@ -7,8 +7,10 @@ use image::error::{EncodingError, ImageFormatHint};
 use image::{DynamicImage, ImageError, ImageFormat};
 use webp::Encoder;
 
+use super::error::SaveError;
+
 /// libwebp (ロッシー) が受け付ける幅・高さの上限 (px)
-const WEBP_LOSSY_MAX_DIMENSION: u32 = 16_383;
+pub(super) const WEBP_LOSSY_MAX_DIMENSION: u32 = 16_383;
 
 /// VP8X チャンクのフラグのうち、ICC プロファイルの有無を示すビット
 const VP8X_FLAG_ICC: u8 = 0x20;
@@ -30,23 +32,20 @@ const VP8X_CHUNK_LEN: usize = 18;
 /// * `quality`     - エンコード品質 (1-100)
 ///
 /// # Returns
-/// * `Result<Vec<u8>, ImageError>` - WebP ファイルのバイト列
+/// * `Result<Vec<u8>, SaveError>` - WebP ファイルのバイト列
 pub(super) fn encode_lossy(
     img: &DynamicImage,
     icc_profile: Option<&[u8]>,
     quality: u8,
-) -> Result<Vec<u8>, ImageError> {
+) -> Result<Vec<u8>, SaveError> {
     let (width, height) = (img.width(), img.height());
     if width > WEBP_LOSSY_MAX_DIMENSION || height > WEBP_LOSSY_MAX_DIMENSION {
-        return Err(encoding_error(format!(
-            "ロッシー WebP は幅・高さとも {WEBP_LOSSY_MAX_DIMENSION} px までのため保存できません \
-             (現在 {width} x {height} px)。ロスレス (品質最大) か別の形式を選んでください"
-        )));
+        return Err(SaveError::WebpLossyTooLarge { width, height });
     }
     let source = match img {
         DynamicImage::ImageRgb8(rgb) => Encoder::from_rgb(rgb.as_raw(), width, height),
         DynamicImage::ImageRgba8(rgba) => Encoder::from_rgba(rgba.as_raw(), width, height),
-        _ => return Err(encoding_error("ロッシー WebP は 8bit RGB / RGBA のみ対応")),
+        _ => return Err(encoding_error("ロッシー WebP は 8bit RGB / RGBA のみ対応").into()),
     };
     let encoded = source
         .encode_simple(false, f32::from(quality))

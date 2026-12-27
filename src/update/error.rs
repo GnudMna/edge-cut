@@ -146,6 +146,8 @@ pub(crate) enum UpdateError {
     InstallLocationMismatch,
     /// 差し替え先・差し替え元のフォルダが正しくない
     InstallDirInvalid,
+    /// ポータブル版の実行フォルダに書き込めない
+    InstallDirNotWritable,
     /// パスに引数として扱えない文字が含まれる
     PathInvalid,
     /// `msiexec` 起動失敗
@@ -304,6 +306,10 @@ impl fmt::Display for UpdateError {
             Self::InstallDirInvalid => {
                 write!(f, "更新先のフォルダが正しくないため、更新できません")
             }
+            Self::InstallDirNotWritable => write!(
+                f,
+                "EdgeCut のあるフォルダに書き込めないため、更新できません。書き込みできるフォルダへ移してから更新してください"
+            ),
             Self::PathInvalid => write!(f, "パスに使えない文字が含まれています"),
             Self::MsiLaunch => write!(f, "インストーラーの起動に失敗しました"),
             Self::MsiBusy => write!(

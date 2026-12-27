@@ -1,13 +1,14 @@
 //! 保存形式に合わせた画像のエンコード
 //!
-//! JPEG の透過合成、エンコーダ非対応のカラータイプの変換、ICC プロファイルと解像度の再埋め込み、
-//! WebP のロスレス / ロッシーの切り替えを担う。
+//! JPEG の透過合成、ICC プロファイルを埋め込めない場合の sRGB への色変換、エンコーダ非対応のカラータイプの変換、ICC プロファイルと解像度の再埋め込み、
+//! PNG の圧縮レベル、WebP のロスレス / ロッシーの切り替え、GIF の減色の速度の指定を担う。
 
 use std::borrow::Cow;
 use std::io::Cursor;
 
+use image::codecs::gif::GifEncoder;
 use image::codecs::jpeg::JpegEncoder;
-use image::codecs::png::PngEncoder;
+use image::codecs::png::{CompressionType, FilterType, PngEncoder};
 use image::codecs::tiff::TiffEncoder;
 use image::codecs::webp::WebPEncoder;
 use image::{
@@ -15,8 +16,10 @@ use image::{
     RgbImage,
 };
 
-use super::save::SaveOptions;
+use super::error::SaveError;
+use super::save::{PngCompression, SaveOptions};
 use super::webp_lossy::encode_lossy;
+use crate::color::image_to_srgb;
 use crate::consts::{JPEG_FLATTEN_BACKGROUND, WEBP_QUALITY_MAX};
 use crate::dpi::{Dpi, embed_png, embed_tiff};
 
@@ -26,7 +29,9 @@ use crate::dpi::{Dpi, embed_png, embed_tiff};
 /// 画像を指定形式でメモリ上にエンコードする
 ///
 /// ICC プロファイルを埋め込める形式はエンコーダを直接生成して設定する
-/// それ以外の形式は `DynamicImage::write_to` に任せ、プロファイルは破棄する
+/// プロファイルを埋め込めない場合 (BMP / GIF、または出力画像と色空間が合わない) は、画素を sRGB へ変換してから書く
+/// PNG は圧縮レベル、GIF は減色の速度を指定するためにエンコーダを直接生成する
+/// それ以外の形式は `DynamicImage::write_to` に任せる
 /// 解像度は JPEG ではエンコーダへ設定し、PNG / TIFF ではエンコード後のバイト列へ書き足す
 pub(super) fn encode_image(
     img: &DynamicImage,
@@ -34,9 +39,14 @@ pub(super) fn encode_image(
     dpi: Option<Dpi>,
     format: ImageFormat,
     options: SaveOptions,
-) -> Result<Vec<u8>, ImageError> {
+) -> Result<Vec<u8>, SaveError> {
     let mut buf = Vec::new();
     let mut cursor = Cursor::new(&mut buf);
+    let (converted, icc_profile) = match icc_profile {
+        Some(icc) if !can_embed_icc(icc, img, format) => (image_to_srgb(img, icc), None),
+        other => (Cow::Borrowed(img), other),
+    };
+    let img = converted.as_ref();
     let img = if format == ImageFormat::Jpeg {
         to_jpeg_compatible(img)
     } else {
@@ -51,7 +61,16 @@ pub(super) fn encode_image(
             }
             write_with_icc(&img, icc_profile, encoder)?;
         }
-        ImageFormat::Png => write_with_icc(&img, icc_profile, PngEncoder::new(&mut cursor))?,
+        ImageFormat::Png => {
+            let compression = match options.png_compression {
+                PngCompression::Fast => CompressionType::Fast,
+                PngCompression::Balanced => CompressionType::Default,
+                PngCompression::High => CompressionType::Best,
+            };
+            let encoder =
+                PngEncoder::new_with_quality(&mut cursor, compression, FilterType::Adaptive);
+            write_with_icc(&img, icc_profile, encoder)?;
+        }
         ImageFormat::Tiff => write_with_icc(&img, icc_profile, TiffEncoder::new(&mut cursor))?,
         // 最大品質のときだけロスレス (`write_to` と同じ設定)、それ以外は libwebp のロッシー
         ImageFormat::WebP => {
@@ -60,15 +79,18 @@ pub(super) fn encode_image(
                 write_with_icc(&img, icc_profile, WebPEncoder::new_lossless(&mut cursor))?;
             } else {
                 // libwebp は RGB / RGBA のみ受け付けるため、グレースケールは RGB 化する
-                // (RGB 画像に GRAY のプロファイルは付けられないため、プロファイルは外れる)
                 let img = match img.color() {
                     ColorType::L8 => Cow::Owned(DynamicImage::ImageRgb8(img.to_rgb8())),
                     ColorType::La8 => Cow::Owned(DynamicImage::ImageRgba8(img.to_rgba8())),
                     _ => img,
                 };
-                let icc = icc_profile.filter(|icc| icc_matches_color(icc, &img));
-                return encode_lossy(&img, icc, quality);
+                return encode_lossy(&img, icc_profile, quality);
             }
+        }
+        // `write_to` は最も遅い速度 1 に固定されるため、速度を指定してエンコードする
+        ImageFormat::Gif => {
+            let speed = i32::from(options.clamped_gif_speed());
+            img.write_with_encoder(GifEncoder::new_with_speed(&mut cursor, speed))?;
         }
         _ => img.write_to(&mut cursor, format)?,
     }
@@ -82,18 +104,18 @@ pub(super) fn encode_image(
     Ok(buf)
 }
 
-/// 色空間が合う場合のみ ICC プロファイルを設定してエンコードする
+/// ICC プロファイルを設定してエンコードする
 ///
 /// # Arguments
 /// * `img`         - エンコードする画像 (形式に合わせた変換済みであること)
-/// * `icc_profile` - 埋め込む ICC プロファイル
+/// * `icc_profile` - 埋め込む ICC プロファイル (`can_embed_icc` で確認済みであること)
 /// * `encoder`     - ICC プロファイルに対応したエンコーダ
 fn write_with_icc(
     img: &DynamicImage,
     icc_profile: Option<&[u8]>,
     mut encoder: impl ImageEncoder,
 ) -> Result<(), ImageError> {
-    if let Some(icc) = icc_profile.filter(|icc| icc_matches_color(icc, img)) {
+    if let Some(icc) = icc_profile {
         encoder
             .set_icc_profile(icc.to_vec())
             .map_err(ImageError::Unsupported)?;
@@ -101,18 +123,21 @@ fn write_with_icc(
     img.write_with_encoder(encoder)
 }
 
-/// ICC プロファイルのデータ色空間が画像のカラーモデルと一致するか判定する
+/// 出力形式へ ICC プロファイルをそのまま埋め込めるか判定する
 ///
-/// CMYK の JPEG は RGB に変換して読み込まれるため、元の CMYK プロファイルを
-/// そのまま埋め込むと色が大きく崩れる。ヘッダの色空間 (オフセット 16〜19) が
-/// カラー画像なら `RGB `、グレースケール画像なら `GRAY` の場合のみ一致とみなす
-fn icc_matches_color(icc: &[u8], img: &DynamicImage) -> bool {
-    let expected: &[u8; 4] = if img.color().has_color() {
-        b"RGB "
-    } else {
-        b"GRAY"
-    };
-    icc.get(16..20) == Some(expected.as_slice())
+/// プロファイルのデータ色空間は、書き出す画像のカラーモデルと一致する必要がある
+/// グレースケールのまま書けるのは PNG / JPEG と、透過の無い TIFF だけで、WebP の画素は常に RGB になる
+/// CMYK の JPEG は RGB に変換して読み込まれるため、元の CMYK プロファイルは埋め込めない
+fn can_embed_icc(icc: &[u8], img: &DynamicImage, format: ImageFormat) -> bool {
+    let writes_gray = !img.color().has_color()
+        && match format {
+            ImageFormat::Png | ImageFormat::Jpeg => true,
+            ImageFormat::Tiff => !img.color().has_alpha(),
+            _ => false,
+        };
+    let expected: &[u8; 4] = if writes_gray { b"GRAY" } else { b"RGB " };
+    !matches!(format, ImageFormat::Bmp | ImageFormat::Gif)
+        && icc.get(16..20) == Some(expected.as_slice())
 }
 
 /// JPEG 以外のエンコーダが受け付けるカラータイプへ変換する
@@ -267,27 +292,39 @@ mod tests {
         );
     }
 
-    /// グレースケール画像の GRAY プロファイルがロスレス WebP に残り、BMP はグレーで書けること
+    /// グレースケール画像は WebP で GRAY プロファイルを残さず sRGB へ変換し、BMP はグレーで書けること
     #[test]
-    fn gray_icc_survives_lossless_webp() {
+    fn gray_icc_is_converted_for_webp() {
         use image::ImageDecoder;
         use image::codecs::webp::WebPDecoder;
 
-        let mut icc = vec![0u8; 128];
-        icc[16..20].copy_from_slice(b"GRAY");
-        let gray = DynamicImage::ImageLuma8(GrayImage::from_pixel(4, 4, Luma([90])));
+        let icc = moxcms::ColorProfile::new_gray_with_gamma(1.0)
+            .encode()
+            .unwrap();
+        let gray8 = DynamicImage::ImageLuma8(GrayImage::from_pixel(4, 4, Luma([128])));
+        let gray16 = DynamicImage::ImageLuma16(gray8.to_luma16());
+        let expected = image_to_srgb(&gray8, &icc).to_rgb8().get_pixel(0, 0).0;
 
         let options = SaveOptions::default();
-        let webp_options = SaveOptions {
-            webp_quality: WEBP_QUALITY_MAX,
-            ..options
-        };
-        let bytes = encode_image(&gray, Some(&icc), None, ImageFormat::WebP, webp_options).unwrap();
-        let mut decoder = WebPDecoder::new(Cursor::new(&bytes)).unwrap();
-        assert_eq!(decoder.icc_profile().unwrap(), Some(icc.clone()));
+        for (img, quality) in [(&gray8, 100), (&gray8, 90), (&gray16, 100), (&gray16, 90)] {
+            let webp_options = SaveOptions {
+                webp_quality: quality,
+                ..options
+            };
+            let bytes =
+                encode_image(img, Some(&icc), None, ImageFormat::WebP, webp_options).unwrap();
+            let mut decoder = WebPDecoder::new(Cursor::new(&bytes)).unwrap();
+            assert_eq!(decoder.icc_profile().unwrap(), None);
+            let px = image::load_from_memory(&bytes).unwrap().to_rgb8();
+            // ロッシーの誤差を許容する
+            assert!(
+                px.get_pixel(0, 0).0[0].abs_diff(expected[0]) <= 3,
+                "{quality}"
+            );
+        }
 
         // BMP は 8bit グレーのまま書けること (ヘッダのビット深度で確認する)
-        let bmp = encode_image(&gray, None, None, ImageFormat::Bmp, options).unwrap();
+        let bmp = encode_image(&gray8, None, None, ImageFormat::Bmp, options).unwrap();
         assert_eq!(u16::from_le_bytes([bmp[28], bmp[29]]), 8);
     }
 }

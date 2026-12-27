@@ -12,7 +12,8 @@ use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::error::LimitErrorKind;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
+use tiff::tags::{Tag, Type};
 
 use crate::consts::{
     MAX_ICC_PROFILE_BYTES, MAX_IMAGE_FILE_BYTES, MAX_IMAGE_HEIGHT, MAX_IMAGE_PIXELS,
@@ -225,19 +226,19 @@ pub fn open_image(path: &Path) -> Result<DynamicImage, LoadError> {
 /// # Errors
 /// ファイルサイズ・寸法が上限を超える、または読み込み・デコードに失敗した場合
 pub fn open_image_with_icc(path: &Path) -> Result<LoadedImage, LoadError> {
-    open_image_with_icc_reserving(path, |_, _, _| ()).map(|(loaded, ())| loaded)
+    open_image_with_icc_reserving(path, |_, _, _, _| ()).map(|(loaded, ())| loaded)
 }
 
 /// `open_image_with_icc` と同じ読み込みを、デコード前の確保処理つきで行う
 ///
-/// ヘッダの検証後、デコード前の幅・高さとデコード先バッファのバイト数を `reserve` へ渡してからデコードする
+/// ヘッダの検証後、デコード前の幅・高さ、デコード先バッファのバイト数、色形式を `reserve` へ渡してからデコードする
 /// 並列処理でメモリ使用量を見積もって確保するために使う
 /// ファイルは 1 回だけ開き、検証・デコード・フレーム数の判定で同じハンドルを使い回す
 ///
 /// # Arguments
 /// * `path` - 読み込む画像ファイルのパス
-/// * `reserve` - 向きの補正前の幅・高さ (px) と、デコード先バッファのバイト数
-///   (`ImageDecoder::total_bytes`) を受け取る処理
+/// * `reserve` - 向きの補正前の幅・高さ (px)、デコード先バッファのバイト数
+///   (`ImageDecoder::total_bytes`)、デコード後の色形式を受け取る処理
 ///
 /// # Returns
 /// * `Result<(LoadedImage, G), LoadError>` - 読み込んだ画像と、`reserve` が返した値
@@ -247,7 +248,7 @@ pub fn open_image_with_icc(path: &Path) -> Result<LoadedImage, LoadError> {
 /// いずれも `reserve` を呼ぶ前に検出できるものは `reserve` を呼ばずに返す
 pub(crate) fn open_image_with_icc_reserving<G>(
     path: &Path,
-    reserve: impl FnOnce(u32, u32, u64) -> G,
+    reserve: impl FnOnce(u32, u32, u64, ColorType) -> G,
 ) -> Result<(LoadedImage, G), LoadError> {
     let mut file = fs::File::open(path)?;
     check_file_size(file.metadata()?.len())?;
@@ -264,7 +265,7 @@ pub(crate) fn open_image_with_icc_reserving<G>(
     // 寸法は検証済みのため、16bit・浮動小数点画像でもデコード先バッファが収まるよう上限を広げる
     // その上で `ImageReader::decode()` と同様にデコード先バッファ分を上限から差し引く
     let total_bytes = decoder.total_bytes();
-    let reserved = reserve(width, height, total_bytes);
+    let reserved = reserve(width, height, total_bytes, decoder.color_type());
     limits.max_alloc = Some(decode_alloc_budget(total_bytes));
     limits.reserve(total_bytes)?;
     decoder.set_limits(limits)?;
@@ -273,13 +274,20 @@ pub(crate) fn open_image_with_icc_reserving<G>(
     let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     // ICC プロファイルも同様に、壊れていれば埋め込みなしとして扱う
     // 上限を超えるものも保存時に再埋め込みしないよう、埋め込みなしとする
-    let icc_profile = decoder
-        .icc_profile()
-        .ok()
-        .flatten()
-        .filter(|icc| !icc.is_empty() && icc.len() as u64 <= MAX_ICC_PROFILE_BYTES);
+    // TIFF のデコーダはタグ値の読み込み上限が画像サイズに連動するため、デコード後に直接読む
+    let decoder_icc = if format == Some(ImageFormat::Tiff) {
+        None
+    } else {
+        decoder.icc_profile().ok().flatten()
+    };
     let mut image = DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
+    let icc_profile = if format == Some(ImageFormat::Tiff) {
+        read_tiff_icc(&mut file)
+    } else {
+        decoder_icc
+    }
+    .filter(|icc| !icc.is_empty() && icc.len() as u64 <= MAX_ICC_PROFILE_BYTES);
     let has_extra_frames = format.is_some_and(|format| detect_extra_frames(&mut file, format));
     // 解像度の取得に失敗しても読み込みは成功とする (保存時に書き込まないだけ)
     let dpi = format
@@ -293,6 +301,31 @@ pub(crate) fn open_image_with_icc_reserving<G>(
         source_format: format.and_then(OutputFormat::from_image_format),
     };
     Ok((loaded, reserved))
+}
+
+/// TIFF の先頭ページの ICC プロファイルを開いたままのファイルから読み取る
+///
+/// `tiff` の値の読み込みは 1 バイトを 1 要素へ展開し、要素数も上限の対象になる
+/// バイト列のまま読み、上限を超えるものは確保前に打ち切る
+///
+/// # Arguments
+/// * `file` - 読み込みに使った画像ファイル
+///
+/// # Returns
+/// * `Option<Vec<u8>>` - ICC プロファイル。無い、上限を超える、または読み取りに失敗した場合は `None`
+fn read_tiff_icc(file: &mut fs::File) -> Option<Vec<u8>> {
+    file.seek(SeekFrom::Start(0)).ok()?;
+    let mut decoder = tiff::decoder::Decoder::new(BufReader::new(&*file)).ok()?;
+    let mut ifd = decoder.image_ifd();
+    let entry = ifd.find_entry(Tag::IccProfile)?;
+    if !matches!(entry.field_type(), Type::BYTE | Type::UNDEFINED)
+        || entry.count() > MAX_ICC_PROFILE_BYTES
+    {
+        return None;
+    }
+    let mut icc = vec![0; usize::try_from(entry.count()).ok()?];
+    let read = ifd.find_tag_bytes(Tag::IccProfile, &mut icc, 0).ok()??;
+    (read == icc.len()).then_some(icc)
 }
 
 /// 先頭フレーム以外にも画像を含むかを開いたままのファイルから判定する

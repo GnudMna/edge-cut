@@ -47,12 +47,14 @@ pub fn run() -> Result<(), Box<dyn Error>> {
     let _instance = match single_instance::acquire() {
         Ok(Some(guard)) => Some(guard),
         Ok(None) => {
-            // 既存のウィンドウを前面に出せれば十分。見つからないとき (起動直後など) だけ知らせる
+            // 既存のウィンドウを前面に出せれば十分。見つからないとき (起動直後や終了処理中) だけ知らせる
             if !single_instance::activate_existing_window() {
                 rfd::MessageDialog::new()
                     .set_title("EdgeCut")
                     .set_level(rfd::MessageLevel::Info)
-                    .set_description("EdgeCut はすでに起動しています。")
+                    .set_description(
+                        "EdgeCut はすでに起動しています。\n終了した直後の場合は、少し待ってから起動し直してください。",
+                    )
                     .show();
             }
             return Ok(());

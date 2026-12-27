@@ -30,6 +30,10 @@ pub(in crate::app) struct BatchState {
     pub handle: Option<JoinHandle<()>>,
     /// 直近バッチのエラー詳細 (ステータスバーは要約のみ、全文はエラー一覧ウィンドウで表示)
     pub last_error_details: Vec<String>,
+    /// 直近バッチでアスペクト比の固定を適用せずに保存したファイル (エラー一覧ウィンドウで表示)
+    pub last_aspect_skipped: Vec<String>,
+    /// 直近バッチで先頭の 1 フレームだけを保存したファイル (エラー一覧ウィンドウで表示)
+    pub last_extra_frames_dropped: Vec<String>,
     /// エラー一覧ウィンドウを表示中かどうか
     pub errors_open: bool,
     /// 対象外として除外した入力ファイル数 (完了時の要約に追記する)
@@ -51,6 +55,8 @@ impl Default for BatchState {
             cancel: Arc::new(AtomicBool::new(false)),
             handle: None,
             last_error_details: Vec::new(),
+            last_aspect_skipped: Vec::new(),
+            last_extra_frames_dropped: Vec::new(),
             errors_open: false,
             skipped_inputs: 0,
             last_output_dir: None,
@@ -61,15 +67,26 @@ impl Default for BatchState {
 }
 
 impl BatchState {
+    /// エラー一覧ウィンドウに表示する内容があるかどうか
+    pub(in crate::app) fn has_report(&self) -> bool {
+        !self.last_error_details.is_empty()
+            || !self.last_aspect_skipped.is_empty()
+            || !self.last_extra_frames_dropped.is_empty()
+    }
+
     /// 未着手のファイルを打ち切り、処理中のファイルの保存完了を期限まで待つ
     ///
     /// # Arguments
     /// * `deadline` - 待つのをやめる時刻
-    pub(in crate::app) fn shutdown(&mut self, deadline: Instant) {
-        if let Some(handle) = self.handle.take() {
-            self.cancel.store(true, Ordering::Relaxed);
-            super::join_with_timeout(handle, deadline);
-        }
+    ///
+    /// # Returns
+    /// * `bool` - 期限内に完了したか (実行していない場合も `true`)
+    pub(in crate::app) fn shutdown(&mut self, deadline: Instant) -> bool {
+        let Some(handle) = self.handle.take() else {
+            return true;
+        };
+        self.cancel.store(true, Ordering::Relaxed);
+        super::join_with_timeout(handle, deadline)
     }
 }
 

@@ -100,6 +100,25 @@ pub enum AspectSkip {
     OutsideImage,
 }
 
+impl AspectSkip {
+    /// 画面に表示する、適用できなかったことと理由の文を返す
+    ///
+    /// # Arguments
+    /// * `self` - 適用されなかった理由
+    ///
+    /// # Returns
+    /// * `&'static str` - ステータスバーや一覧に表示する文
+    #[must_use]
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::SizeLimit => "アスペクト比を固定できません: 結果が出力サイズの上限を超えます",
+            Self::OutsideImage => {
+                "アスペクト比を固定できません: 切り詰めると画像の範囲外になります"
+            }
+        }
+    }
+}
+
 /// `detect_trim` の戻り値 (切り出し前のトリミング矩形)
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TrimBounds {

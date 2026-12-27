@@ -15,6 +15,7 @@ use image::{DynamicImage, GenericImageView};
 
 pub use self::background::detect_background_rgba;
 pub use self::crop::apply_trim;
+pub(crate) use self::crop::{apply_trim_with_icc, is_gray_color, widened_color};
 pub use self::detect::{detect_trim, detect_trim_with_options};
 pub use self::options::{AspectFit, AspectRatio, Margins, TrimOptions, TrimSides};
 pub use self::types::{AspectSkip, TrimBounds, TrimInfo, TrimResult};

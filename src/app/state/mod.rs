@@ -27,7 +27,7 @@ pub(super) use self::io_state::{
 pub(super) use self::settings::{
     PANEL_WIDTH_MAX, PANEL_WIDTH_MIN, PreviewMode, Settings, ThemeMode, WindowGeometry,
 };
-pub(super) use self::trim_state::{TrimPreview, TrimWorkerResult, TrimWorkerState};
+pub(super) use self::trim_state::{PendingOutput, TrimPreview, TrimWorkerResult, TrimWorkerState};
 pub(super) use self::update_state::{UpdateState, UpdateUiPhase, UpdateWorkerMsg};
 
 // ======================================================================
@@ -36,10 +36,12 @@ pub(super) use self::update_state::{UpdateState, UpdateUiPhase, UpdateWorkerMsg}
 /// 終了時にワーカースレッドの完了を待つ上限
 ///
 /// 保存先の応答がない場合でも、非表示のウィンドウの裏でプロセスが残り続けないようにする
-const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// 読み込み上限の大きさの画像を高圧縮の PNG で保存しても打ち切らない長さにする。
+/// 保存が続けて完了する間は `IoState::shutdown` が期限を延ばす
+const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 終了時のポーリング間隔
-const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
+pub(super) const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// スレッドの完了を期限付きで待つ
 ///
@@ -91,6 +93,8 @@ pub struct App {
     pub(super) prefs: Settings,
     /// ステータスバーに表示するメッセージ
     pub(super) status: String,
+    /// 直近の設定の保存に失敗した理由。成功すると `None`
+    pub(super) settings_save_error: Option<String>,
     /// クリップボード操作用ワーカー。初回使用時に遅延起動する
     pub(super) clipboard: Option<ClipboardWorkerHandle>,
     /// 画像読み込み用ワーカー。初回使用時に遅延起動する
@@ -129,6 +133,7 @@ impl App {
             background: BackgroundState::default(),
             prefs: s,
             status: "「画像を開く」で画像を選択してください".into(),
+            settings_save_error: None,
             clipboard: None,
             loader: None,
             batch,
@@ -146,6 +151,27 @@ impl App {
     /// * `Settings` - ファイルへ書き出す設定
     pub(super) fn settings_to_save(&self) -> Settings {
         self.prefs.clone().normalize()
+    }
+
+    /// 設定の保存結果を反映する
+    ///
+    /// 失敗の理由はステータスにも表示する。失敗が続く間は、ほかのメッセージを上書きしないよう
+    /// ステータスは変えない。失敗の理由が表示されたままなら、新しい理由や成功の文へ置き換える
+    ///
+    /// # Arguments
+    /// * `result` - 保存の成否 (失敗時は利用者へ知らせる文)
+    pub(super) fn apply_settings_save_result(&mut self, result: Result<(), String>) {
+        let error = result.err();
+        match (&self.settings_save_error, &error) {
+            (previous, Some(message)) if previous.as_ref().is_none_or(|p| *p == self.status) => {
+                self.status.clone_from(message);
+            }
+            (Some(previous), None) if *previous == self.status => {
+                self.status = "設定を保存した".into();
+            }
+            _ => {}
+        }
+        self.settings_save_error = error;
     }
 }
 

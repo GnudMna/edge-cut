@@ -10,7 +10,9 @@ export function Dialogs({ s }: { s: Snapshot }) {
   return (
     <>
       {s.update.open && <UpdateDialog s={s} />}
-      {s.batch.errorsOpen && s.batch.errors.length > 0 && <BatchErrorsDialog errors={s.batch.errors} />}
+      {s.batch.errorsOpen && s.batch.errors.length + s.batch.aspectSkipped.length + s.batch.extraFramesDropped.length > 0 && (
+        <BatchReportDialog errors={s.batch.errors} aspectSkipped={s.batch.aspectSkipped} extraFramesDropped={s.batch.extraFramesDropped} />
+      )}
       {s.closeConfirm && <CloseConfirmDialog />}
     </>
   );
@@ -29,7 +31,7 @@ function UpdateDialog({ s }: { s: Snapshot }) {
     case "idle":
     case "checking":
       return (
-        <Dialog title="アップデート" icon="refresh" onClose={close} actions={closeButton}>
+        <Dialog focusKey={phase.kind} title="アップデート" icon="refresh" onClose={close} actions={closeButton}>
           <div className="dialog-progress">
             <span className="spinner spinner-sm" />
             更新を確認しています…
@@ -39,6 +41,7 @@ function UpdateDialog({ s }: { s: Snapshot }) {
     case "upToDate":
       return (
         <Dialog
+          focusKey={phase.kind}
           title="最新版を使用しています"
           icon="check"
           tone="success"
@@ -58,6 +61,8 @@ function UpdateDialog({ s }: { s: Snapshot }) {
     case "available":
       return (
         <Dialog
+          // 更新を始められるようになったら、主ボタンへフォーカスし直す
+          focusKey={`${phase.kind}:${s.update.applyBlocked}`}
           title="新しいバージョンがあります"
           icon="download"
           onClose={close}
@@ -90,6 +95,7 @@ function UpdateDialog({ s }: { s: Snapshot }) {
     case "error":
       return (
         <Dialog
+          focusKey={phase.kind}
           title="更新に失敗しました"
           icon="alert"
           tone="danger"
@@ -108,14 +114,25 @@ function UpdateDialog({ s }: { s: Snapshot }) {
       );
     case "updaterRunning":
       return (
-        <Dialog title="アップデート" icon="download" onClose={close} actions={closeButton}>
+        <Dialog focusKey={phase.kind} title="アップデート" icon="download" onClose={close} actions={closeButton}>
           <p>更新プログラムで v{phase.latest} への更新を進めている</p>
           <p className="muted small">更新プログラムの画面を閉じると、更新せずに戻る</p>
         </Dialog>
       );
     case "exiting":
       return (
-        <Dialog title="アップデート" icon="refresh" actions={null}>
+        <Dialog
+          focusKey={phase.kind}
+          title="アップデート"
+          icon="refresh"
+          actions={
+            s.batch.running ? (
+              <Button icon="stop" variant="danger" onClick={() => send({ type: "cancelBatch" })}>
+                一括トリミングを中止
+              </Button>
+            ) : null
+          }
+        >
           <div className="dialog-progress">
             <span className="spinner spinner-sm" />
             更新のため EdgeCut を終了しています…
@@ -126,18 +143,21 @@ function UpdateDialog({ s }: { s: Snapshot }) {
   }
 }
 
-function BatchErrorsDialog({ errors }: { errors: string[] }) {
+type BatchReportProps = { errors: string[]; aspectSkipped: string[]; extraFramesDropped: string[] };
+
+function BatchReportDialog({ errors, aspectSkipped, extraFramesDropped }: BatchReportProps) {
   const close = () => send({ type: "closeBatchErrors" });
+  const failed = errors.length > 0;
   return (
     <Dialog
-      title="一括トリミングのエラー"
+      title={failed ? "一括トリミングのエラー" : "一括トリミングの確認事項"}
       icon="alert"
-      tone="danger"
+      tone={failed ? "danger" : "warn"}
       wide
       onClose={close}
       actions={
         <>
-          <Button icon="copy" onClick={() => void navigator.clipboard?.writeText(errors.join("\n"))}>
+          <Button icon="copy" onClick={() => void navigator.clipboard?.writeText([...errors, ...aspectSkipped, ...extraFramesDropped].join("\n"))}>
             すべてコピー
           </Button>
           <Button variant="primary" onClick={close}>
@@ -146,15 +166,29 @@ function BatchErrorsDialog({ errors }: { errors: string[] }) {
         </>
       }
     >
-      <p>{errors.length} 件のファイルが失敗した</p>
+      {failed && <ReportList summary={`${errors.length} 件のファイルが失敗した`} entries={errors} />}
+      {aspectSkipped.length > 0 && (
+        <ReportList summary={`${aspectSkipped.length} 件のファイルはアスペクト比を固定せずに保存した`} entries={aspectSkipped} />
+      )}
+      {extraFramesDropped.length > 0 && (
+        <ReportList summary={`${extraFramesDropped.length} 件のファイルは先頭の 1 フレーム (ページ) だけを保存した`} entries={extraFramesDropped} />
+      )}
+    </Dialog>
+  );
+}
+
+function ReportList({ summary, entries }: { summary: string; entries: string[] }) {
+  return (
+    <>
+      <p>{summary}</p>
       <ul className="error-list">
-        {errors.map((e, i) => (
+        {entries.map((e, i) => (
           <li key={i} className="mono">
             {e}
           </li>
         ))}
       </ul>
-    </Dialog>
+    </>
   );
 }
 

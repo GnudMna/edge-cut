@@ -320,8 +320,14 @@ function ColorEditor({ color }: { color: Rgba }) {
   };
   useEffect(() => flush, [flush]);
 
+  const applyHex = (text: string) => {
+    const c = parseHex(text, draft[3]);
+    if (c) update(c);
+  };
+
   return (
-    <div className="color-editor">
+    // 入力欄の確定直後の保存に間に合うよう、フォーカスが外れたら待たずに送る
+    <div className="color-editor" onBlur={flush}>
       <div className="color-preview checker-sm">
         <span style={{ background: cssColor(draft) }} />
       </div>
@@ -339,9 +345,10 @@ function ColorEditor({ color }: { color: Rgba }) {
           aria-label="16 進数の色"
           onChange={(e) => {
             setHex(e.currentTarget.value);
-            const c = parseHex(e.currentTarget.value, draft[3]);
-            if (c) update(c);
+            // 日本語入力の変換中に反映すると、入力欄が書き換わって変換が崩れるため、確定を待つ
+            if (!(e.nativeEvent as InputEvent).isComposing) applyHex(e.currentTarget.value);
           }}
+          onCompositionEnd={(e) => applyHex(e.currentTarget.value)}
         />
       </label>
       <div className="rgba-fields">
@@ -458,7 +465,7 @@ function AspectControls({ s }: { s: Snapshot }) {
 // ======================================================================
 function OutputControls({ s }: { s: Snapshot }) {
   const p = s.prefs;
-  const { jpeg: showJpeg, webp: showWebp } = qualityControls(p.outputFormat);
+  const { png: showPng, jpeg: showJpeg, webp: showWebp, gif: showGif } = qualityControls(p.outputFormat);
   return (
     <>
       <div className="field">
@@ -480,6 +487,23 @@ function OutputControls({ s }: { s: Snapshot }) {
           ))}
         </div>
       </div>
+      {showPng && (
+        <div className="field">
+          <div className="field-head">
+            <span title="PNG で保存するときの圧縮。どれを選んでも画質は変わらない">PNG 圧縮</span>
+          </div>
+          <Segmented
+            label="PNG 圧縮"
+            value={p.pngCompression}
+            onChange={(v) => send({ type: "setOutput", patch: { pngCompression: v } })}
+            options={[
+              { value: "Fast", label: "高速", title: "速く保存できるが、ファイルは大きくなる" },
+              { value: "Balanced", label: "標準", title: "速さとファイルサイズの釣り合いを取る" },
+              { value: "High", label: "高圧縮", title: "サイズを優先する。大きな画像は保存に時間がかかる。画像によっては標準より大きくなる" },
+            ]}
+          />
+        </div>
+      )}
       {showJpeg && (
         <Slider
           label="JPEG 品質"
@@ -499,6 +523,16 @@ function OutputControls({ s }: { s: Snapshot }) {
           hint="WebP で保存するときの品質。100 のときだけロスレスで保存する"
           onChange={(v, live) => !live && send({ type: "setOutput", patch: { webpQuality: v } })}
           accessory={p.webpQuality >= s.limits.webpQuality[1] ? <span className="badge">ロスレス</span> : undefined}
+        />
+      )}
+      {showGif && (
+        <Slider
+          label="GIF 速度"
+          value={p.gifSpeed}
+          min={s.limits.gifSpeed[0]}
+          max={s.limits.gifSpeed[1]}
+          hint="GIF で保存するときの減色の速さ。大きいほど速く保存できるが、色の再現が粗くなることがある"
+          onChange={(v, live) => !live && send({ type: "setOutput", patch: { gifSpeed: v } })}
         />
       )}
       <div className="field">

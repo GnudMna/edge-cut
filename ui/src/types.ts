@@ -9,6 +9,8 @@ export type ThemeMode = "System" | "Light" | "Dark";
 export type AspectFit = "Expand" | "Crop";
 export type OutputFormat = "Original" | "Png" | "Jpeg" | "Webp" | "Bmp" | "Tiff" | "Gif";
 
+export type PngCompression = "Fast" | "Balanced" | "High";
+
 export interface Sides<T> {
   top: T;
   right: T;
@@ -32,6 +34,8 @@ export interface Prefs {
   outputFormat: OutputFormat;
   jpegQuality: number;
   webpQuality: number;
+  gifSpeed: number;
+  pngCompression: PngCompression;
   overwriteOutput: boolean;
   autoSave: boolean;
   autoSaveDir: string;
@@ -81,12 +85,13 @@ export type UpdatePhase =
 
 export interface Snapshot {
   status: string;
+  settingsSaveError: string | null;
   version: string;
   prefs: Prefs;
   image: ImageView | null;
   background: { color: Rgba | null; manual: boolean; picking: boolean };
   busy: { trimming: boolean; saving: boolean; loading: boolean; dialog: boolean; canOutput: boolean };
-  batch: { running: boolean; processed: number; total: number; errors: string[]; errorsOpen: boolean };
+  batch: { running: boolean; processed: number; total: number; errors: string[]; aspectSkipped: string[]; extraFramesDropped: string[]; errorsOpen: boolean };
   update: { open: boolean; applyBlocked: boolean; phase: UpdatePhase };
   closeConfirm: boolean;
   bundled: { docs: boolean; license: boolean; thirdPartyNotices: boolean };
@@ -98,6 +103,7 @@ export interface Snapshot {
     aspectPart: [number, number];
     jpegQuality: [number, number];
     webpQuality: [number, number];
+    gifSpeed: [number, number];
     panelWidth: [number, number];
   };
 }
@@ -122,6 +128,8 @@ export interface OutputPatch {
   format?: OutputFormat;
   jpegQuality?: number;
   webpQuality?: number;
+  gifSpeed?: number;
+  pngCompression?: PngCompression;
   overwriteOutput?: boolean;
 }
 

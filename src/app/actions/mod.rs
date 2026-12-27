@@ -8,6 +8,7 @@ mod batch;
 mod clipboard;
 mod dialog;
 mod drop;
+mod exit;
 mod io_result;
 mod load;
 mod save;

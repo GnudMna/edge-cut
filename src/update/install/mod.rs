@@ -13,7 +13,7 @@ use super::error::UpdateError;
 use crate::install_layout::APP_EXE_NAME;
 
 pub(crate) use msi::{application_folder, install_msi};
-pub(crate) use portable::install_portable;
+pub(crate) use portable::{ensure_writable, install_portable};
 
 // ======================================================================
 // 起動

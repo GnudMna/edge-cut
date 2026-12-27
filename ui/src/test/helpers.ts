@@ -24,6 +24,7 @@ export const IMAGE: ImageView = {
 export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
   return {
     status: "準備完了",
+    settingsSaveError: null,
     version: "1.0.0",
     prefs: {
       tolerance: 10,
@@ -41,6 +42,8 @@ export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
       outputFormat: "Original",
       jpegQuality: 90,
       webpQuality: 80,
+      gifSpeed: 10,
+      pngCompression: "Balanced",
       overwriteOutput: false,
       autoSave: false,
       autoSaveDir: "C:\\out",
@@ -50,7 +53,7 @@ export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
     image: null,
     background: { color: null, manual: false, picking: false },
     busy: { trimming: false, saving: false, loading: false, dialog: false, canOutput: false },
-    batch: { running: false, processed: 0, total: 0, errors: [], errorsOpen: false },
+    batch: { running: false, processed: 0, total: 0, errors: [], aspectSkipped: [], extraFramesDropped: [], errorsOpen: false },
     update: { open: false, applyBlocked: false, phase: { kind: "idle" } },
     closeConfirm: false,
     bundled: { docs: true, license: true, thirdPartyNotices: true },
@@ -62,6 +65,7 @@ export function snapshot(overrides: Partial<Snapshot> = {}): Snapshot {
       aspectPart: [1, 100],
       jpegQuality: [1, 100],
       webpQuality: [1, 100],
+      gifSpeed: [1, 30],
       panelWidth: [280, 600],
     },
     ...overrides,

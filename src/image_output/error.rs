@@ -6,6 +6,7 @@ use std::io;
 
 use image::ImageError;
 
+use super::webp_lossy::WEBP_LOSSY_MAX_DIMENSION;
 use crate::image_load::image_error_message;
 
 // ======================================================================
@@ -18,6 +19,29 @@ pub enum SaveError {
     Encode(ImageError),
     /// ファイルの作成・書き込みエラー
     Io(io::Error),
+    /// ロッシー WebP の寸法上限を超える画像。保存せずに失敗する
+    WebpLossyTooLarge {
+        /// 画像の幅 (px)
+        width: u32,
+        /// 画像の高さ (px)
+        height: u32,
+    },
+}
+
+impl SaveError {
+    /// 「保存エラー」の接頭辞を除いた、利用者向けの原因の説明
+    ///
+    /// 呼び出し側が独自の接頭辞を付ける場合に使う
+    pub(crate) fn cause_message(&self) -> String {
+        match self {
+            Self::Encode(e) => image_error_message(e),
+            Self::Io(e) => e.to_string(),
+            Self::WebpLossyTooLarge { width, height } => format!(
+                "ロッシー WebP は幅・高さとも {WEBP_LOSSY_MAX_DIMENSION} px までのため保存できません \
+                 (現在 {width} x {height} px)。ロスレス (品質最大) か別の形式を選んでください"
+            ),
+        }
+    }
 }
 
 impl From<ImageError> for SaveError {
@@ -34,10 +58,7 @@ impl From<io::Error> for SaveError {
 
 impl fmt::Display for SaveError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::Encode(e) => write!(f, "保存エラー: {}", image_error_message(e)),
-            Self::Io(e) => write!(f, "保存エラー: {e}"),
-        }
+        write!(f, "保存エラー: {}", self.cause_message())
     }
 }
 
@@ -46,6 +67,7 @@ impl Error for SaveError {
         match self {
             Self::Encode(e) => Some(e),
             Self::Io(e) => Some(e),
+            Self::WebpLossyTooLarge { .. } => None,
         }
     }
 }

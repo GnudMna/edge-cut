@@ -4,11 +4,11 @@ use std::path::PathBuf;
 
 use crate::app::save_dir::default_auto_save_dir;
 use crate::consts::{
-    ASPECT_PART_MAX, ASPECT_PART_MIN, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN,
-    PADDING_MAX, PADDING_MIN, SPECK_MAX, SPECK_MIN, TOL_MAX, TOL_MIN, WEBP_QUALITY_DEFAULT,
-    WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
+    ASPECT_PART_MAX, ASPECT_PART_MIN, GIF_SPEED_DEFAULT, GIF_SPEED_MAX, GIF_SPEED_MIN,
+    JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, PADDING_MAX, PADDING_MIN, SPECK_MAX,
+    SPECK_MIN, TOL_MAX, TOL_MIN, WEBP_QUALITY_DEFAULT, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
 };
-use crate::image_output::OutputFormat;
+use crate::image_output::{OutputFormat, PngCompression};
 use crate::trim::{AspectFit, AspectRatio, Margins, TrimOptions, TrimSides};
 
 // ======================================================================
@@ -121,6 +121,10 @@ pub(in crate::app) struct Settings {
     pub jpeg_quality: u8,
     /// WebP 保存時のエンコード品質 (1–100)。最大値のときだけロスレス
     pub webp_quality: u8,
+    /// GIF 保存時の減色の速度 (1–30)。大きいほど速いが色の再現が粗くなることがある
+    pub gif_speed: u8,
+    /// PNG 保存時の圧縮レベル
+    pub png_compression: PngCompression,
     /// 自動保存・一括トリミングで同名の既存ファイルを連番で避けず上書きする
     pub overwrite_output: bool,
 }
@@ -149,6 +153,8 @@ impl Default for Settings {
             output_format: OutputFormat::default(),
             jpeg_quality: JPEG_QUALITY_DEFAULT,
             webp_quality: WEBP_QUALITY_DEFAULT,
+            gif_speed: GIF_SPEED_DEFAULT,
+            png_compression: PngCompression::default(),
             overwrite_output: false,
         }
     }
@@ -198,6 +204,7 @@ impl Settings {
         self.aspect_h = self.aspect_h.clamp(ASPECT_PART_MIN, ASPECT_PART_MAX);
         self.jpeg_quality = self.jpeg_quality.clamp(JPEG_QUALITY_MIN, JPEG_QUALITY_MAX);
         self.webp_quality = self.webp_quality.clamp(WEBP_QUALITY_MIN, WEBP_QUALITY_MAX);
+        self.gif_speed = self.gif_speed.clamp(GIF_SPEED_MIN, GIF_SPEED_MAX);
         self.panel_width = self.panel_width.clamp(PANEL_WIDTH_MIN, PANEL_WIDTH_MAX);
         if self.auto_save_dir.as_os_str().is_empty() {
             self.auto_save_dir = default_auto_save_dir();
@@ -265,6 +272,19 @@ mod tests {
             }
             .normalize();
             assert_eq!(s.webp_quality, expected);
+        }
+    }
+
+    /// 範囲外の GIF の速度が読み込み時にクランプされること
+    #[test]
+    fn settings_normalize_clamps_gif_speed() {
+        for (input, expected) in [(0, GIF_SPEED_MIN), (200, GIF_SPEED_MAX), (5, 5)] {
+            let s = Settings {
+                gif_speed: input,
+                ..Settings::default()
+            }
+            .normalize();
+            assert_eq!(s.gif_speed, expected);
         }
     }
 

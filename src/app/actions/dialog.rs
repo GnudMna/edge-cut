@@ -65,6 +65,7 @@ impl App {
     /// * `result` - ダイアログの結果
     pub(super) fn handle_dialog_result(&mut self, result: DialogResult) {
         self.io.dialog_open = false;
+        self.io.save_dialog_open = false;
         match result {
             DialogResult::OpenImage(path) => {
                 if let Some(path) = path {

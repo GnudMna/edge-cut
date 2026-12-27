@@ -7,7 +7,7 @@ use serde::Deserialize;
 
 use crate::app::bundled::Bundled;
 use crate::app::state::{App, CloseConfirm, PreviewMode, ThemeMode};
-use crate::image_output::OutputFormat;
+use crate::image_output::{OutputFormat, PngCompression};
 use crate::trim::{AspectFit, Margins, TrimSides};
 
 // ======================================================================
@@ -144,6 +144,8 @@ pub(in crate::app) struct OutputPatch {
     pub format: Option<OutputFormat>,
     pub jpeg_quality: Option<u8>,
     pub webp_quality: Option<u8>,
+    pub gif_speed: Option<u8>,
+    pub png_compression: Option<PngCompression>,
     pub overwrite_output: Option<bool>,
 }
 
@@ -291,7 +293,7 @@ impl App {
                 }
             }
             Command::ShowBatchErrors => {
-                self.batch.errors_open = !self.batch.last_error_details.is_empty();
+                self.batch.errors_open = self.batch.has_report();
             }
             Command::CloseBatchErrors => self.batch.errors_open = false,
             Command::ConfirmClose => {
@@ -348,6 +350,12 @@ impl App {
         }
         if let Some(q) = patch.webp_quality {
             self.prefs.webp_quality = q;
+        }
+        if let Some(speed) = patch.gif_speed {
+            self.prefs.gif_speed = speed;
+        }
+        if let Some(compression) = patch.png_compression {
+            self.prefs.png_compression = compression;
         }
         if let Some(overwrite) = patch.overwrite_output {
             self.prefs.overwrite_output = overwrite;
@@ -453,7 +461,7 @@ mod tests {
         });
         // ドラッグ中はデバウンスして待つ
         assert!(app.trim_worker.debounce_until.is_some());
-        assert!(!app.has_current_trim());
+        assert!(app.trim_worker.is_busy());
     }
 
     /// 画像が無いときはスポイトを始めないこと

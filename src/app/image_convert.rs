@@ -1,9 +1,10 @@
 //! プレビュー用の画像変換
 
 use image::{DynamicImage, RgbaImage};
-use moxcms::{ColorProfile, DataColorSpace, Layout, TransformOptions};
 
+use crate::color::{convert_to_srgb, is_gray_profile};
 use crate::consts::PREVIEW_MAX_DIMENSION;
+use crate::trim::is_gray_color;
 
 // ======================================================================
 // 画像変換
@@ -36,6 +37,8 @@ pub(super) fn to_preview_image(img: &DynamicImage, icc_profile: Option<&[u8]>) -
 
 /// 余白の塗り色を画像本体と同じ ICC 変換でプレビュー用の sRGB へ変換する
 ///
+/// GRAY のプロファイルに対する有彩色は sRGB の指定とみなし、保存結果と同じく変換しない
+///
 /// # Arguments
 /// * `fill` - 変換前の RGBA 塗り色
 /// * `icc_profile` - 元画像の ICC プロファイル。`None` や変換できないプロファイルは変換しない
@@ -46,85 +49,12 @@ pub(super) fn to_preview_fill(fill: [u8; 4], icc_profile: Option<&[u8]>) -> [u8;
     let Some(icc) = icc_profile else {
         return fill;
     };
+    if is_gray_profile(icc) && !is_gray_color(fill) {
+        return fill;
+    }
     let mut px = RgbaImage::from_pixel(1, 1, image::Rgba(fill));
     convert_to_srgb(&mut px, icc);
     px.get_pixel(0, 0).0
-}
-
-/// RGBA8 画像を ICC プロファイルの色空間から sRGB へ変換する
-///
-/// RGB と GRAY 以外のプロファイルや壊れたプロファイル、変換の失敗時は画像を変更しない
-///
-/// # Arguments
-/// * `rgba` - 変換する画像 (その場で書き換える)
-/// * `icc` - 元画像の ICC プロファイル
-pub(super) fn convert_to_srgb(rgba: &mut RgbaImage, icc: &[u8]) {
-    let Ok(src) = ColorProfile::new_from_slice(icc) else {
-        return;
-    };
-    match src.color_space {
-        DataColorSpace::Rgb => convert_rgb_to_srgb(rgba, &src),
-        DataColorSpace::Gray => convert_gray_to_srgb(rgba, &src),
-        _ => {}
-    }
-}
-
-/// RGBA8 画像を RGB プロファイルの色空間から sRGB へ変換する
-///
-/// # Arguments
-/// * `rgba` - 変換する画像 (その場で書き換える)
-/// * `src` - 元画像の RGB プロファイル
-fn convert_rgb_to_srgb(rgba: &mut RgbaImage, src: &ColorProfile) {
-    let Ok(transform) = src.create_transform_8bit(
-        Layout::Rgba,
-        &ColorProfile::new_srgb(),
-        Layout::Rgba,
-        TransformOptions::default(),
-    ) else {
-        return;
-    };
-    let mut converted = vec![0u8; rgba.as_raw().len()];
-    if transform.transform(rgba.as_raw(), &mut converted).is_ok() {
-        rgba.copy_from_slice(&converted);
-    }
-}
-
-/// RGBA8 画像を GRAY プロファイルのガンマから sRGB へ変換する
-///
-/// グレースケール画像は読み込み時に R = G = B へ展開されているため、R チャンネルを輝度として変換する。
-/// アルファは変換の対象外とし、元の値を保つ
-///
-/// # Arguments
-/// * `rgba` - 変換する画像 (その場で書き換える)
-/// * `src` - 元画像の GRAY プロファイル
-fn convert_gray_to_srgb(rgba: &mut RgbaImage, src: &ColorProfile) {
-    let Ok(transform) = src.create_transform_8bit(
-        Layout::Gray,
-        &ColorProfile::new_srgb(),
-        Layout::Rgba,
-        TransformOptions::default(),
-    ) else {
-        return;
-    };
-    let gray: Vec<u8> = rgba
-        .as_raw()
-        .as_chunks::<4>()
-        .0
-        .iter()
-        .map(|px| px[0])
-        .collect();
-    let mut converted = vec![0u8; rgba.as_raw().len()];
-    if transform.transform(&gray, &mut converted).is_err() {
-        return;
-    }
-    for (dst, src) in rgba
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(converted.as_chunks::<4>().0)
-    {
-        dst[..3].copy_from_slice(&src[..3]);
-    }
 }
 
 // ======================================================================
@@ -132,6 +62,8 @@ fn convert_gray_to_srgb(rgba: &mut RgbaImage, src: &ColorProfile) {
 // ======================================================================
 #[cfg(test)]
 mod tests {
+    use moxcms::ColorProfile;
+
     use super::*;
     use crate::test_helpers::solid_rgba;
 
@@ -198,6 +130,9 @@ mod tests {
         assert_eq!(to_preview_fill(fill, Some(&icc)), body);
         // プロファイルが無い場合は変換しない
         assert_eq!(to_preview_fill(fill, None), fill);
+        // GRAY プロファイルでは有彩色を変換しない
+        let gray = ColorProfile::new_gray_with_gamma(1.0).encode().unwrap();
+        assert_eq!(to_preview_fill(fill, Some(&gray)), fill);
     }
 
     /// リニアな GRAY プロファイルを指定すると sRGB へ変換され、明るくなること

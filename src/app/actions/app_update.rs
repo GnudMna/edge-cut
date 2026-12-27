@@ -1,8 +1,10 @@
 //! アプリ更新の確認と、更新プログラムの起動
 //!
 //! 本体は更新の有無を確かめ、更新するときは更新プログラム (`EdgeCutUpdater.exe`) を起動する。
-//! ダウンロードからインストールまでは更新プログラムが進め、終了を依頼されたら保存の完了を待って終了する
+//! ダウンロードからインストールまでは更新プログラムが進め、終了を依頼されたら保存の完了を待って終了する。
+//! 依頼が取り下げられた場合は終了せず、通常の状態へ戻る
 
+use std::mem;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
@@ -53,10 +55,15 @@ impl App {
 
     /// 一括トリミングまたは保存が実行中か
     ///
+    /// 手動保存を再計算の完了後に予約している間と、保存先を選んでいる間も、保存の途中とみなす
+    ///
     /// # Returns
-    /// * `bool` - ファイルを書き込むバックグラウンド処理が残っていれば `true`
+    /// * `bool` - ファイルを書き込む処理が残っていれば `true`
     pub(in crate::app) fn has_file_work(&self) -> bool {
-        self.batch.running || self.io.is_saving()
+        self.batch.running
+            || self.trim_worker.pending_output.save
+            || self.io.save_dialog_open
+            || self.io.is_saving()
     }
 
     /// 更新の適用中で、一括トリミングや保存を始められないか
@@ -153,9 +160,18 @@ impl App {
                     self.update.dialog_open = true;
                     self.status = "更新のためアプリを終了します".into();
                 }
+                UpdaterEvent::ExitCanceled => self.on_exit_canceled(),
                 UpdaterEvent::Closed => self.on_updater_closed(),
             }
         }
+    }
+
+    /// 終了の依頼が取り下げられたときに終了を取りやめ、理由を表示する
+    fn on_exit_canceled(&mut self) {
+        if !self.update.is_applying() {
+            return;
+        }
+        self.abandon_exit("時間内に終了できなかったため、更新を中止しました");
     }
 
     /// 更新プログラムが閉じたときに、更新前の状態へ戻す
@@ -167,12 +183,29 @@ impl App {
                 UpdateUiPhase::Available(update)
             }
             UpdateUiPhase::Exiting => {
-                let message = "更新プログラムが終了したため、更新を中止しました".to_string();
-                self.status.clone_from(&message);
-                UpdateUiPhase::Error { message }
+                self.abandon_exit("更新プログラムが終了したため、更新を中止しました");
+                return;
             }
             other => other,
         };
+    }
+
+    /// 終了を取りやめ、理由と終了待ち中の失敗を表示する
+    ///
+    /// 終了待ち中の失敗は、待機のステータスに上書きされて一度も表示されていない場合があるため、
+    /// 理由に添える。記録はここで取り出し、後の終了では知らせない
+    ///
+    /// # Arguments
+    /// * `reason` - 終了を取りやめる理由
+    fn abandon_exit(&mut self, reason: &str) {
+        let failures = mem::take(&mut self.io.exit_failures);
+        let message = if failures.is_empty() {
+            reason.to_string()
+        } else {
+            format!("{reason} (終了待ち中の失敗: {})", failures.join(" / "))
+        };
+        self.status.clone_from(&message);
+        self.update.phase = UpdateUiPhase::Error { message };
     }
 
     /// 更新確認の結果を取り込む
@@ -227,7 +260,8 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
-    use crate::app::state::{App, UpdateUiPhase};
+    use crate::app::actions::test_helpers::{poll_io_until, trimmed_image_state};
+    use crate::app::state::{App, DialogResult, IoMsg, SaveRequest, UpdateUiPhase};
     use crate::update::AvailableUpdate;
 
     /// 結果の前に送信側が切断されると、更新処理を失敗として扱い再試行できること
@@ -273,6 +307,7 @@ mod tests {
         app.io.save_handles.push(thread::spawn(move || {
             let _ = release_rx.recv();
         }));
+        app.io.pending_saves = 1;
 
         app.start_update_apply();
 
@@ -341,6 +376,85 @@ mod tests {
         assert!(app.close_requested);
     }
 
+    /// 保存ダイアログを開いたまま終了を依頼されたら、選んだ保存先へ保存してから閉じること
+    #[test]
+    fn poll_update_saves_from_open_dialog_before_exiting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("out.png");
+        let state = trimmed_image_state();
+        let request = SaveRequest {
+            original: state.original.clone().unwrap(),
+            info: state.info.unwrap(),
+            icc_profile: None,
+            dpi: None,
+            ext: "png".into(),
+        };
+        let mut app = App::default();
+        app.io.dialog_open = true;
+        app.io.save_dialog_open = true;
+        app.update.phase = UpdateUiPhase::Exiting;
+
+        // 保存先を選んでいる間は閉じない
+        app.poll_update();
+        assert!(!app.close_requested);
+
+        // 選ばれた保存先へ保存を始める
+        app.io
+            .tx
+            .send(IoMsg::DialogClosed(DialogResult::SaveImage {
+                request,
+                path: Some(path.clone()),
+            }))
+            .unwrap();
+        assert!(poll_io_until(&mut app, |a| !a.io.is_saving() && !a.io.save_dialog_open));
+        assert!(path.is_file());
+
+        // 保存が終われば閉じる
+        app.poll_update();
+        assert!(app.close_requested);
+    }
+
+    /// 保存ダイアログをキャンセルしたら、保存せずに閉じること
+    #[test]
+    fn poll_update_exits_after_save_dialog_canceled() {
+        let mut app = App::default();
+        app.io.dialog_open = true;
+        app.io.save_dialog_open = true;
+        app.update.phase = UpdateUiPhase::Exiting;
+        let state = trimmed_image_state();
+        let request = SaveRequest {
+            original: state.original.clone().unwrap(),
+            info: state.info.unwrap(),
+            icc_profile: None,
+            dpi: None,
+            ext: "png".into(),
+        };
+
+        app.io
+            .tx
+            .send(IoMsg::DialogClosed(DialogResult::SaveImage {
+                request,
+                path: None,
+            }))
+            .unwrap();
+        app.poll_io();
+        app.poll_update();
+
+        assert!(app.close_requested);
+    }
+
+    /// 再計算の完了後に予約した保存があれば、終了を依頼されても閉じないこと
+    #[test]
+    fn poll_update_waits_for_pending_save_while_exiting() {
+        let mut app = App::default();
+        app.trim_worker.pending_output.save = true;
+        app.update.phase = UpdateUiPhase::Exiting;
+
+        app.poll_update();
+
+        assert!(!app.close_requested);
+    }
+
     /// 終了を依頼する前に更新プログラムが閉じたら、更新ありの状態へ戻ること
     #[test]
     fn updater_closed_restores_available() {
@@ -351,6 +465,42 @@ mod tests {
 
         assert!(matches!(app.update.phase, UpdateUiPhase::Available(_)));
         assert!(!app.update.is_busy());
+    }
+
+    /// 終了の依頼が取り下げられたら、書き込みが終わっても終了しないこと
+    #[test]
+    fn exit_canceled_keeps_app_running() {
+        let mut app = App::default();
+        app.update.phase = UpdateUiPhase::Exiting;
+        app.batch.running = true;
+
+        app.on_exit_canceled();
+
+        // ファイル書き込みを再び受け付ける
+        assert!(matches!(app.update.phase, UpdateUiPhase::Error { .. }));
+        assert!(!app.update.is_applying());
+        app.batch.running = false;
+        app.poll_update();
+        assert!(!app.close_requested);
+    }
+
+    /// 更新を中止して終了を取りやめたら、終了待ち中の失敗を表示して記録を残さないこと
+    #[test]
+    fn canceled_exit_shows_and_discards_recorded_failures() {
+        for cancel in [App::on_exit_canceled, App::on_updater_closed] {
+            let mut app = App::default();
+            app.update.phase = UpdateUiPhase::Exiting;
+            app.io.exit_failures = vec!["保存エラー: a".into(), "保存エラー: b".into()];
+
+            cancel(&mut app);
+
+            assert!(
+                app.status.contains("保存エラー: a / 保存エラー: b"),
+                "{}",
+                app.status
+            );
+            assert_eq!(app.io.exit_failures, Vec::<String>::new());
+        }
     }
 
     /// 更新確認で得られる更新情報を模す

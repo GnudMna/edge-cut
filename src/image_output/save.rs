@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use image::{DynamicImage, ImageFormat};
+use serde::{Deserialize, Serialize};
 
 use super::encode::encode_image;
 use super::error::SaveError;
@@ -14,18 +15,32 @@ use super::format::{OutputFormat, sniff_format};
 use super::path::trimmed_file_stem;
 use super::temp_file::TempFile;
 use crate::consts::{
-    JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, OUTPUT_SUFFIX_MAX,
-    WEBP_QUALITY_DEFAULT, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
+    GIF_SPEED_DEFAULT, GIF_SPEED_MAX, GIF_SPEED_MIN, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX,
+    JPEG_QUALITY_MIN, OUTPUT_SUFFIX_MAX, WEBP_QUALITY_DEFAULT, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
 };
 use crate::dpi::Dpi;
 
 // ======================================================================
 // 保存オプション
 // ======================================================================
+/// PNG の圧縮レベル
+///
+/// PNG は可逆圧縮のため画質は変わらず、ファイルサイズと保存時間だけが変わる
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum PngCompression {
+    /// 速度を優先する。ファイルは大きくなる
+    Fast,
+    /// 速度とサイズの釣り合いを取る
+    #[default]
+    Balanced,
+    /// サイズを優先する。保存に時間がかかる
+    High,
+}
+
 /// 保存時のエンコード設定
 ///
 /// `Default` は既定値 (JPEG 品質 `JPEG_QUALITY_DEFAULT`、WebP 品質 `WEBP_QUALITY_DEFAULT`、
-/// 既存ファイルは上書きしない) を表す
+/// GIF の速度 `GIF_SPEED_DEFAULT`、PNG の圧縮 `PngCompression::Balanced`、既存ファイルは上書きしない) を表す
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SaveOptions {
     /// JPEG のエンコード品質。`JPEG_QUALITY_MIN` 〜 `JPEG_QUALITY_MAX` に丸めて使う
@@ -34,6 +49,12 @@ pub struct SaveOptions {
     ///
     /// `WEBP_QUALITY_MAX` のときだけロスレスで保存する
     pub webp_quality: u8,
+    /// GIF の減色の速度。`GIF_SPEED_MIN` 〜 `GIF_SPEED_MAX` に丸めて使う
+    ///
+    /// 大きいほど速いが、色の再現が粗くなることがある
+    pub gif_speed: u8,
+    /// PNG の圧縮レベル
+    pub png_compression: PngCompression,
     /// 同名の既存ファイルを連番で避けず上書きする
     ///
     /// `save_image_unique_with` と `save_trimmed_output_with` だけが参照する
@@ -45,6 +66,8 @@ impl Default for SaveOptions {
         Self {
             jpeg_quality: JPEG_QUALITY_DEFAULT,
             webp_quality: WEBP_QUALITY_DEFAULT,
+            gif_speed: GIF_SPEED_DEFAULT,
+            png_compression: PngCompression::default(),
             overwrite: false,
         }
     }
@@ -59,6 +82,11 @@ impl SaveOptions {
     /// WebP 品質を有効範囲に丸めた値
     pub(super) fn clamped_webp_quality(self) -> u8 {
         self.webp_quality.clamp(WEBP_QUALITY_MIN, WEBP_QUALITY_MAX)
+    }
+
+    /// GIF の速度を有効範囲に丸めた値
+    pub(super) fn clamped_gif_speed(self) -> u8 {
+        self.gif_speed.clamp(GIF_SPEED_MIN, GIF_SPEED_MAX)
     }
 }
 
@@ -91,8 +119,11 @@ pub fn save_image(
 /// 形式は拡張子から判定する。JPEG は透過を `JPEG_FLATTEN_BACKGROUND` に合成して
 /// RGB 化し、品質 `options.jpeg_quality` でエンコードする
 /// WebP は品質 `options.webp_quality` でエンコードし、最大値のときだけロスレスにする
-/// ICC プロファイルは PNG / JPEG / TIFF / WebP に埋め込む。BMP / GIF など非対応の形式や、
-/// プロファイルの色空間が出力画像と合わない場合は埋め込まない
+/// GIF は速度 `options.gif_speed` で減色する
+/// PNG は `options.png_compression` のレベルで圧縮する
+/// ICC プロファイルは PNG / JPEG / TIFF / WebP に埋め込む。プロファイルの色空間が出力画像と
+/// 合わない場合は埋め込まない
+/// BMP / GIF は埋め込む代わりに、RGB / GRAY のプロファイルに従って画素を 8bit の sRGB へ変換する
 /// 解像度は PNG / JPEG / TIFF に書き込む。それ以外の形式では書き込まない
 /// エンコードをメモリ上で済ませ、同じディレクトリの一時ファイルへ書き込んでから置き換えるため、
 /// エンコードや書き込みに失敗しても既存ファイルを壊さない

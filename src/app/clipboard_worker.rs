@@ -8,17 +8,19 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::thread::{self, JoinHandle};
+use std::time::Instant;
 
 use image::DynamicImage;
 
-use super::image_convert::convert_to_srgb;
-use super::state::IoMsg;
+use super::state::{IoMsg, SHUTDOWN_POLL_INTERVAL};
 use super::waker::Waker;
+use crate::color::convert_to_srgb;
 use crate::image_load::{check_dimensions, validate_clipboard_rgba};
 use crate::panic_message::catch_panic;
-use crate::trim::{TrimInfo, apply_trim};
+use crate::trim::{TrimInfo, apply_trim_with_icc};
 
 // ======================================================================
 // ジョブ定義
@@ -40,7 +42,7 @@ pub(super) enum ClipboardJob {
     /// 画像がなくファイル (エクスプローラーでコピーしたもの) があれば、
     /// そのパスを `IoMsg::PastedFiles` で通知する
     Paste {
-        /// 読み込み要求 ID。古い結果を無視するために使用する
+        /// 貼り付け要求 ID。古い結果を無視するために使用する
         request_id: u64,
         waker: Waker,
     },
@@ -49,13 +51,27 @@ pub(super) enum ClipboardJob {
     Probe { waker: Waker },
 }
 
+impl ClipboardJob {
+    /// クリップボードへ書き込むジョブか (終了時に完了を待つ対象)
+    fn is_copy(&self) -> bool {
+        match self {
+            Self::Copy { .. } => true,
+            Self::Paste { .. } => false,
+            #[cfg(test)]
+            Self::Probe { .. } => true,
+        }
+    }
+}
+
 // ======================================================================
 // ワーカースレッド
 // ======================================================================
 /// クリップボード操作専用の永続ワーカースレッド
 pub(super) struct ClipboardWorkerHandle {
     job_tx: Sender<ClipboardJob>,
-    _thread: JoinHandle<()>,
+    thread: JoinHandle<()>,
+    /// 完了していないコピーの件数
+    pending_copies: Arc<AtomicUsize>,
 }
 
 impl ClipboardWorkerHandle {
@@ -65,10 +81,13 @@ impl ClipboardWorkerHandle {
     /// * `result_tx` - 処理結果を送る I/O 通知チャネル
     pub(super) fn spawn(result_tx: Sender<IoMsg>) -> Self {
         let (job_tx, job_rx) = mpsc::channel::<ClipboardJob>();
+        let pending_copies = Arc::new(AtomicUsize::new(0));
+        let pending = Arc::clone(&pending_copies);
         let thread = thread::spawn(move || {
             // 初期化に失敗しても次のジョブで再試行する
             let mut clipboard: Option<arboard::Clipboard> = None;
             while let Ok(job) = job_rx.recv() {
+                let is_copy = job.is_copy();
                 match job {
                     ClipboardJob::Copy {
                         image,
@@ -77,9 +96,10 @@ impl ClipboardWorkerHandle {
                         waker,
                     } => {
                         let result = run_guarded("コピー", &mut clipboard, |clipboard| {
-                            let trimmed = apply_trim(&image, &info);
+                            let (trimmed, icc_profile) =
+                                apply_trim_with_icc(&image, &info, icc_profile.as_deref());
                             get_clipboard(clipboard).and_then(|cb| {
-                                cb.set_image(to_clipboard_data(&trimmed, icc_profile.as_deref()))
+                                cb.set_image(to_clipboard_data(&trimmed, icc_profile))
                                     .map_err(|e| format!("コピーエラー: {e}"))
                             })
                         });
@@ -112,11 +132,16 @@ impl ClipboardWorkerHandle {
                         waker.wake();
                     }
                 }
+                // 結果の送信後に減らし、完了を確認した側が結果を受け取れるようにする
+                if is_copy {
+                    pending.fetch_sub(1, Ordering::Release);
+                }
             }
         });
         Self {
             job_tx,
-            _thread: thread,
+            thread,
+            pending_copies,
         }
     }
 
@@ -128,7 +153,41 @@ impl ClipboardWorkerHandle {
     /// # Returns
     /// * `Result<(), ClipboardJob>` - ワーカーが終了していて送れなかった場合は、そのジョブ
     pub(super) fn submit(&self, job: ClipboardJob) -> Result<(), ClipboardJob> {
+        if job.is_copy() {
+            self.pending_copies.fetch_add(1, Ordering::Relaxed);
+        }
         self.job_tx.send(job).map_err(|e| e.0)
+    }
+
+    /// 依頼済みのコピーの完了を、期限まで待つ
+    ///
+    /// 貼り付けは結果を使う先がないため、後ろにコピーが無ければ待たない
+    ///
+    /// # Arguments
+    /// * `deadline` - 待つのをやめる時刻
+    ///
+    /// # Returns
+    /// * `bool` - すべてのコピーが完了したか
+    pub(super) fn wait_for_copies(&self, deadline: Instant) -> bool {
+        while self.pending_copies.load(Ordering::Acquire) > 0 {
+            if self.thread.is_finished() || Instant::now() >= deadline {
+                return false;
+            }
+            thread::sleep(SHUTDOWN_POLL_INTERVAL);
+        }
+        true
+    }
+
+    /// ジョブを実行せず、受信側へ渡すハンドルを生成する
+    #[cfg(test)]
+    pub(super) fn capturing() -> (Self, mpsc::Receiver<ClipboardJob>) {
+        let (job_tx, job_rx) = mpsc::channel::<ClipboardJob>();
+        let handle = Self {
+            job_tx,
+            thread: thread::spawn(|| {}),
+            pending_copies: Arc::default(),
+        };
+        (handle, job_rx)
     }
 
     /// 終了済みのワーカーを模したハンドルを生成する
@@ -138,7 +197,8 @@ impl ClipboardWorkerHandle {
         drop(job_rx);
         Self {
             job_tx,
-            _thread: thread::spawn(|| {}),
+            thread: thread::spawn(|| {}),
+            pending_copies: Arc::default(),
         }
     }
 }
@@ -341,6 +401,8 @@ fn from_clipboard_data(data: arboard::ImageData<'_>) -> Result<DynamicImage, Str
 // ======================================================================
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use image::RgbaImage;
 
     use super::*;
@@ -375,6 +437,25 @@ mod tests {
             Err(ClipboardJob::Paste { request_id, .. }) => assert_eq!(request_id, 9),
             _ => panic!("送れなかったジョブが返るはず"),
         }
+    }
+
+    /// コピーの完了まで待ち、期限を過ぎた場合は未完了を返すこと
+    #[test]
+    fn wait_for_copies_waits_until_copy_completes() {
+        let (result_tx, results) = mpsc::channel();
+        let handle = ClipboardWorkerHandle::spawn(result_tx);
+        // 解放するまでジョブを完了させない
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = std::sync::Mutex::new(release_rx);
+        let waker = Waker::new(move || {
+            let _ = release_rx.lock().map(|rx| rx.recv());
+        });
+        assert!(handle.submit(ClipboardJob::Probe { waker }).is_ok());
+
+        assert!(!handle.wait_for_copies(Instant::now()));
+        drop(release_tx);
+        assert!(handle.wait_for_copies(Instant::now() + Duration::from_secs(10)));
+        assert!(matches!(results.try_recv(), Ok(IoMsg::Copied { .. })));
     }
 
     /// RGBA へ変換したデータを戻すと元の画素と一致すること

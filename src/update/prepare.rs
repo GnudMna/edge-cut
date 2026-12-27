@@ -26,6 +26,9 @@ const UPDATE_WORK_DIR_NAME: &str = "edge-cut-update";
 /// 更新プログラムのコピー先フォルダ名の接頭辞 (更新作業フォルダの直下)
 pub(crate) const UPDATER_SESSION_PREFIX: &str = "updater-";
 
+/// ほかが共有を許さずに開いているファイルを開いたときの OS のエラー (`ERROR_SHARING_VIOLATION`)
+const ERROR_SHARING_VIOLATION: i32 = 32;
+
 // ======================================================================
 // パブリック関数
 // ======================================================================
@@ -113,15 +116,20 @@ pub(crate) fn update_work_root() -> PathBuf {
 
 /// 実行ファイルが起動中で書き込めないか
 ///
-/// 起動中のプログラムのファイルは書き込み用に開けないことを使い、プロセスを調べずに判定する
+/// 起動中のプログラムのファイルは書き込み用に開くと共有違反になることを使い、プロセスを調べずに判定する。
+/// 読み取り専用属性や権限の不足で開けない場合は、使用中とみなさない。
+/// 読み取り専用属性があると起動中でも共有違反にならないため、起動中かを確かめたい場合は呼び出し側で先に外す
 ///
 /// # Arguments
 /// * `path` - 実行ファイル
 ///
 /// # Returns
-/// * `bool` - ファイルがあり、書き込み用に開けなければ `true`
+/// * `bool` - 書き込み用に開くと共有違反になる場合は `true`
 pub(crate) fn is_exe_in_use(path: &Path) -> bool {
-    path.is_file() && OpenOptions::new().write(true).open(path).is_err()
+    OpenOptions::new()
+        .write(true)
+        .open(path)
+        .is_err_and(|err| err.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
 }
 
 // ======================================================================
@@ -390,6 +398,19 @@ mod tests {
         fs::write(&file, b"x").expect("write");
         assert!(!is_exe_in_use(&file));
         assert!(!is_exe_in_use(&tmp.path().join("missing.exe")));
+    }
+
+    /// 読み取り専用で書き込めないだけのファイルは使用中でないと判定すること
+    #[test]
+    fn is_exe_in_use_ignores_read_only_file() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let file = tmp.path().join("read-only.exe");
+        fs::write(&file, b"x").expect("write");
+        let mut permissions = fs::metadata(&file).expect("metadata").permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&file, permissions).expect("set read only");
+
+        assert!(!is_exe_in_use(&file));
     }
 
     /// 不正なアセット名ではダウンロードせずに失敗すること

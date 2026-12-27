@@ -67,6 +67,24 @@ describe("Inspector", () => {
     expect(commands()).toEqual([{ type: "setBackground", rgba: [17, 17, 17, 255] }]);
   });
 
+  it("16 進数の色は、日本語入力の変換が確定してから反映する", () => {
+    openColorEditor();
+    const hex = screen.getByRole<HTMLInputElement>("textbox", { name: "16 進数の色" });
+    fireEvent.compositionStart(hex);
+    fireEvent.input(hex, { target: { value: "＃１１１１１１" }, isComposing: true });
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(hex.value).toBe("＃１１１１１１");
+    expect(commands()).toEqual([]);
+    fireEvent.compositionEnd(hex);
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(hex.value).toBe("#111111");
+    expect(commands()).toEqual([{ type: "setBackground", rgba: [17, 17, 17, 255] }]);
+  });
+
   it("背景色の数値を入力したまま外側をクリックしても確定して送る", () => {
     openColorEditor();
     const red = screen.getByRole("textbox", { name: "R" });
@@ -146,20 +164,31 @@ describe("Inspector の設定操作", () => {
   it.each([
     ["JPEG 品質", "jpegQuality"],
     ["WebP 品質", "webpQuality"],
+    ["GIF 速度", "gifSpeed"],
   ])("%sはドラッグ中には送らず、離したときに送る", (name, key) => {
     open();
     const range = screen.getByRole("slider", { name });
     fireEvent.pointerDown(range);
-    fireEvent.change(range, { target: { value: "50" } });
+    fireEvent.change(range, { target: { value: "20" } });
     expect(commands()).toEqual([]);
     fireEvent.pointerUp(range);
-    expect(commands()).toEqual([output({ [key]: 50 })]);
+    expect(commands()).toEqual([output({ [key]: 20 })]);
+  });
+
+  it("PNG の圧縮を送る", () => {
+    open({ outputFormat: "Png" });
+    click("radio", "高圧縮");
+    expect(commands()).toEqual([output({ pngCompression: "High" })]);
   });
 
   it("出力形式に関係ない品質は表示しない", () => {
     open({ outputFormat: "Png" });
     expect(screen.queryByRole("slider", { name: "JPEG 品質" })).toBeNull();
     expect(screen.queryByRole("slider", { name: "WebP 品質" })).toBeNull();
+    expect(screen.queryByRole("slider", { name: "GIF 速度" })).toBeNull();
+    cleanup();
+    open({ outputFormat: "Jpeg" });
+    expect(screen.queryByRole("radiogroup", { name: "PNG 圧縮" })).toBeNull();
   });
 
   it("スポイトの開始と背景色の自動検出への復帰を送る", () => {

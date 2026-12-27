@@ -9,10 +9,11 @@ use crate::app::bundled::Bundled;
 use crate::app::image_convert::to_preview_fill;
 use crate::app::state::{App, CloseConfirm, PreviewMode, ThemeMode, UpdateUiPhase};
 use crate::consts::{
-    ASPECT_PART_MAX, ASPECT_PART_MIN, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, PADDING_MAX, PADDING_MIN,
-    SPECK_MAX, SPECK_MIN, TOL_MAX, TOL_MIN, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
+    ASPECT_PART_MAX, ASPECT_PART_MIN, GIF_SPEED_MAX, GIF_SPEED_MIN, JPEG_QUALITY_MAX,
+    JPEG_QUALITY_MIN, PADDING_MAX, PADDING_MIN, SPECK_MAX, SPECK_MIN, TOL_MAX, TOL_MIN,
+    WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
 };
-use crate::image_output::OutputFormat;
+use crate::image_output::{OutputFormat, PngCompression};
 use crate::trim::{AspectFit, Margins, TrimInfo, TrimSides};
 
 // ======================================================================
@@ -24,6 +25,8 @@ use crate::trim::{AspectFit, Margins, TrimInfo, TrimSides};
 pub(in crate::app) struct Snapshot {
     /// ステータスバーのメッセージ
     pub status: String,
+    /// 直近の設定の保存に失敗した理由。成功していれば `None`
+    pub settings_save_error: Option<String>,
     /// アプリのバージョン
     pub version: &'static str,
     /// 設定
@@ -71,6 +74,8 @@ pub(in crate::app) struct PrefsView {
     pub output_format: OutputFormat,
     pub jpeg_quality: u8,
     pub webp_quality: u8,
+    pub gif_speed: u8,
+    pub png_compression: PngCompression,
     pub overwrite_output: bool,
     pub auto_save: bool,
     /// 自動保存先 (表示用の文字列)
@@ -176,6 +181,10 @@ pub(in crate::app) struct BatchView {
     pub total: usize,
     /// 直近の一括トリミングで失敗したファイルとその理由
     pub errors: Vec<String>,
+    /// 直近の一括トリミングでアスペクト比の固定を適用せずに保存したファイルとその理由
+    pub aspect_skipped: Vec<String>,
+    /// 直近の一括トリミングで先頭の 1 フレームだけを保存したファイルとその理由
+    pub extra_frames_dropped: Vec<String>,
     /// エラー一覧を表示中か
     pub errors_open: bool,
 }
@@ -263,6 +272,7 @@ pub(in crate::app) struct Limits {
     pub aspect_part: [u32; 2],
     pub jpeg_quality: [u8; 2],
     pub webp_quality: [u8; 2],
+    pub gif_speed: [u8; 2],
     pub panel_width: [u32; 2],
 }
 
@@ -274,6 +284,7 @@ const LIMITS: Limits = Limits {
     aspect_part: [ASPECT_PART_MIN, ASPECT_PART_MAX],
     jpeg_quality: [JPEG_QUALITY_MIN, JPEG_QUALITY_MAX],
     webp_quality: [WEBP_QUALITY_MIN, WEBP_QUALITY_MAX],
+    gif_speed: [GIF_SPEED_MIN, GIF_SPEED_MAX],
     panel_width: [
         crate::app::state::PANEL_WIDTH_MIN,
         crate::app::state::PANEL_WIDTH_MAX,
@@ -303,6 +314,7 @@ impl App {
         let p = &self.prefs;
         Snapshot {
             status: self.status.clone(),
+            settings_save_error: self.settings_save_error.clone(),
             version: env!("CARGO_PKG_VERSION"),
             prefs: PrefsView {
                 tolerance: p.tolerance,
@@ -320,6 +332,8 @@ impl App {
                 output_format: p.output_format,
                 jpeg_quality: p.jpeg_quality,
                 webp_quality: p.webp_quality,
+                gif_speed: p.gif_speed,
+                png_compression: p.png_compression,
                 overwrite_output: p.overwrite_output,
                 auto_save: p.auto_save,
                 auto_save_dir: p.auto_save_dir.display().to_string(),
@@ -337,13 +351,15 @@ impl App {
                 saving: self.io.is_saving(),
                 loading: self.io.loading,
                 dialog: self.io.dialog_open,
-                can_output: self.has_current_trim(),
+                can_output: self.can_request_output(),
             },
             batch: BatchView {
                 running: self.batch.running,
                 processed: self.batch.progress.0,
                 total: self.batch.progress.1,
                 errors: self.batch.last_error_details.clone(),
+                aspect_skipped: self.batch.last_aspect_skipped.clone(),
+                extra_frames_dropped: self.batch.last_extra_frames_dropped.clone(),
                 errors_open: self.batch.errors_open,
             },
             update: UpdateView {

@@ -8,10 +8,10 @@ export function clamp(value: number, min: number, max: number): number {
 /**
  * 入力文字列を整数として解釈し、範囲内に収めて返す
  *
- * 解釈できない文字列は `fallback` (現在の値) をそのまま返す
+ * 全角の数字・記号は半角として扱う。解釈できない文字列は `fallback` (現在の値) をそのまま返す
  */
 export function commitNumber(raw: string, fallback: number, min: number, max: number): number {
-  const parsed = Number.parseInt(raw, 10);
+  const parsed = Number.parseInt(raw.normalize("NFKC"), 10);
   return Number.isNaN(parsed) ? fallback : clamp(parsed, min, max);
 }
 

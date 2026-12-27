@@ -7,7 +7,7 @@ use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
-use crate::app::state::{App, DialogResult};
+use crate::app::state::{App, CloseConfirm, DialogResult};
 use crate::batch_trim::{BatchProgress, BatchTrimParams, BatchTrimResult, run_batch_trim};
 use crate::consts::SUPPORTED_IMAGE_EXTENSIONS;
 
@@ -106,6 +106,8 @@ impl App {
         let total = paths.len();
 
         self.batch.last_error_details.clear();
+        self.batch.last_aspect_skipped.clear();
+        self.batch.last_extra_frames_dropped.clear();
         self.batch.errors_open = false;
         self.batch.skipped_inputs = skipped;
         self.batch.last_output_dir = Some(out_dir.clone());
@@ -174,8 +176,10 @@ impl App {
                     let note = skipped_note(self.batch.skipped_inputs);
                     self.status = format!("{}{note}", result.summary());
                     self.batch.last_error_details = result.errors;
-                    // 件数が多いとステータスバーでは読めないため、失敗があれば一覧を自動で開く
-                    self.batch.errors_open = !self.batch.last_error_details.is_empty();
+                    self.batch.last_aspect_skipped = result.aspect_skipped;
+                    self.batch.last_extra_frames_dropped = result.extra_frames_dropped;
+                    // 件数が多いとステータスバーでは読めないため、失敗や未適用があれば一覧を自動で開く
+                    self.batch.errors_open = self.batch.has_report();
                     done = true;
                     break;
                 }
@@ -187,6 +191,8 @@ impl App {
                 Err(TryRecvError::Disconnected) => {
                     self.status = "一括トリミングが異常終了しました".into();
                     self.batch.last_error_details.clear();
+                    self.batch.last_aspect_skipped.clear();
+                    self.batch.last_extra_frames_dropped.clear();
                     self.batch.errors_open = false;
                     done = true;
                     break;
@@ -200,6 +206,8 @@ impl App {
         if done {
             self.batch.running = false;
             self.batch.rx = None;
+            // 確認の対象がなくなるため取り下げる。残すと次の実行の開始直後に表示される
+            self.batch.close_confirm = CloseConfirm::None;
             // 完了を送信済みのスレッドはすぐ終わるため、ここで回収する
             if let Some(handle) = self.batch.handle.take() {
                 let _ = handle.join();
@@ -226,7 +234,7 @@ mod tests {
     use std::sync::mpsc;
 
     use super::{initial_output_dir, skipped_note};
-    use crate::app::state::App;
+    use crate::app::state::{App, CloseConfirm};
     use crate::batch_trim::{BatchProgress, BatchTrimResult};
 
     /// 前回の保存先があれば入力ファイルのフォルダより優先すること
@@ -280,6 +288,42 @@ mod tests {
         assert_eq!(app.status, "一括トリミングが異常終了しました");
     }
 
+    /// アスペクト比を適用できなかったファイルがあれば、失敗がなくても完了時に一覧を開くこと
+    #[test]
+    fn poll_batch_result_opens_list_for_aspect_skipped() {
+        let mut app = App::default();
+        let (tx, rx) = mpsc::channel();
+        app.batch.rx = Some(rx);
+        app.batch.running = true;
+        let mut result = BatchTrimResult::fatal(PathBuf::from("out"), "");
+        result.fatal_error = None;
+        result.aspect_skipped = vec!["a.png: 理由".into()];
+        tx.send(BatchProgress::Finished(result)).unwrap();
+
+        app.poll_batch_result();
+
+        assert_eq!(app.batch.last_aspect_skipped, ["a.png: 理由"]);
+        assert!(app.batch.errors_open);
+    }
+
+    /// 先頭の 1 フレームだけを保存したファイルがあれば、失敗がなくても完了時に一覧を開くこと
+    #[test]
+    fn poll_batch_result_opens_list_for_extra_frames_dropped() {
+        let mut app = App::default();
+        let (tx, rx) = mpsc::channel();
+        app.batch.rx = Some(rx);
+        app.batch.running = true;
+        let mut result = BatchTrimResult::fatal(PathBuf::from("out"), "");
+        result.fatal_error = None;
+        result.extra_frames_dropped = vec!["a.gif: 理由".into()];
+        tx.send(BatchProgress::Finished(result)).unwrap();
+
+        app.poll_batch_result();
+
+        assert_eq!(app.batch.last_extra_frames_dropped, ["a.gif: 理由"]);
+        assert!(app.batch.errors_open);
+    }
+
     /// 失敗したファイルがあるときのみ、完了時にエラー一覧を開くこと
     #[test]
     fn poll_batch_result_opens_error_list_only_when_errors_exist() {
@@ -299,6 +343,29 @@ mod tests {
             assert!(!app.batch.running);
             assert_eq!(app.batch.last_error_details, errors);
             assert_eq!(app.batch.errors_open, expect_open);
+        }
+    }
+
+    /// 終了確認の表示中に一括トリミングが終わると、確認を取り下げること
+    ///
+    /// 残ると次の一括トリミングの開始直後に、閉じる操作なしで確認が出る。異常終了でも同じ
+    #[test]
+    fn poll_batch_result_dismisses_close_confirm() {
+        for finished in [true, false] {
+            let mut app = App::default();
+            let (tx, rx) = mpsc::channel();
+            app.batch.rx = Some(rx);
+            app.batch.running = true;
+            app.batch.close_confirm = CloseConfirm::Asking;
+            if finished {
+                let result = BatchTrimResult::fatal(PathBuf::from("out"), "失敗");
+                tx.send(BatchProgress::Finished(result)).unwrap();
+            }
+            drop(tx);
+
+            app.poll_batch_result();
+
+            assert_eq!(app.batch.close_confirm, CloseConfirm::None);
         }
     }
 

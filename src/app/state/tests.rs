@@ -118,14 +118,14 @@ fn app_new_ignores_unknown_settings_fields() {
 // ======================================================================
 /// 設定ファイル (JSON) の内容から `App` を作る
 fn app_from_json(text: &str) -> App {
-    let prefs = parse_settings(text).expect("設定を読める");
+    let prefs = parse_settings(text).expect("設定を読める").0;
     App::new(prefs, Waker::noop())
 }
 
 /// `settings_to_save` で保存した設定をそのまま読み戻す
 fn save_and_load(app: &App) -> Settings {
     let json = serde_json::to_string(&app.settings_to_save()).expect("設定を書き出せる");
-    parse_settings(&json).expect("保存済みの設定")
+    parse_settings(&json).expect("保存済みの設定").0
 }
 
 /// 完了しないスレッドは上限で待つのをやめ、完了済みのスレッドは待てること
@@ -178,4 +178,73 @@ fn shutdown_shares_one_deadline_across_stuck_threads() {
 
     // 解放してスレッドを終わらせる
     drop(tx);
+}
+
+/// 順に進む保存は、合計が最初の期限を超えても完了を待つこと
+#[test]
+fn shutdown_extends_deadline_while_saves_progress() {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let mut app = App::default();
+    // 2 件目は 1 件目の完了後に始まり、合計は最初の期限を超える
+    app.io.save_handles.push(std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(tx);
+    }));
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    app.io.save_handles.push(std::thread::spawn(move || {
+        let _ = rx.recv();
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = done_tx.send(());
+    }));
+
+    app.io.shutdown(Instant::now() + Duration::from_millis(200));
+    assert!(done_rx.try_recv().is_ok());
+}
+
+/// 終了処理の前に完了した保存があれば、期限切れでも後ろの保存の完了を待つこと
+///
+/// 一括トリミングの終了を待つ間に、先の保存が完了して期限が過ぎた状況にあたる
+#[test]
+fn shutdown_extends_deadline_after_already_finished_save() {
+    let mut app = App::default();
+    let finished = std::thread::spawn(|| {});
+    while !finished.is_finished() {
+        std::thread::yield_now();
+    }
+    app.io.save_handles.push(finished);
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    app.io.save_handles.push(std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = done_tx.send(());
+    }));
+
+    app.io.shutdown(Instant::now());
+    assert!(done_rx.try_recv().is_ok());
+}
+
+/// 保存の失敗は最初だけステータスに表示し、成功で解除すること
+#[test]
+fn settings_save_result_updates_status_once() {
+    let mut app = App::default();
+    app.apply_settings_save_result(Err("失敗 1".into()));
+    assert_eq!(app.status, "失敗 1");
+    // 失敗の理由が表示されたままなら、新しい理由へ置き換える
+    app.apply_settings_save_result(Err("失敗 1b".into()));
+    assert_eq!(app.status, "失敗 1b");
+
+    // 失敗が続く間はほかのメッセージを上書きせず、理由だけを更新する
+    app.status = "保存完了".into();
+    app.apply_settings_save_result(Err("失敗 2".into()));
+    assert_eq!(app.status, "保存完了");
+    assert_eq!(app.settings_save_error.as_deref(), Some("失敗 2"));
+
+    // 成功で解除し、ほかのメッセージは残す
+    app.apply_settings_save_result(Ok(()));
+    assert!(app.settings_save_error.is_none());
+    assert_eq!(app.status, "保存完了");
+
+    // 失敗の理由が表示されたままなら置き換える
+    app.apply_settings_save_result(Err("失敗 3".into()));
+    app.apply_settings_save_result(Ok(()));
+    assert_eq!(app.status, "設定を保存した");
 }

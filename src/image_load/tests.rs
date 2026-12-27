@@ -221,11 +221,11 @@ fn reserving_passes_decoded_bytes_by_color_type() {
 
     // RGBA8 は 1 ピクセル 4 バイト、RGBA16 は 8 バイト
     let (loaded, bytes) =
-        open_image_with_icc_reserving(&rgba8, |w, h, bytes| (w, h, bytes)).expect("open rgba8");
+        open_image_with_icc_reserving(&rgba8, |w, h, bytes, _| (w, h, bytes)).expect("open rgba8");
     assert_eq!(bytes, (10, 6, 10 * 6 * 4));
     assert_eq!((loaded.image.width(), loaded.image.height()), (10, 6));
-    let (_, bytes) =
-        open_image_with_icc_reserving(&rgba16, |w, h, bytes| (w, h, bytes)).expect("open rgba16");
+    let (_, bytes) = open_image_with_icc_reserving(&rgba16, |w, h, bytes, _| (w, h, bytes))
+        .expect("open rgba16");
     assert_eq!(bytes, (10, 6, 10 * 6 * 8));
 }
 
@@ -235,7 +235,7 @@ fn reserving_rejects_missing_file_without_calling_reserve() {
     let dir = tempfile::tempdir().unwrap();
     let mut called = false;
     let err =
-        open_image_with_icc_reserving(&dir.path().join("missing.png"), |_, _, _| called = true)
+        open_image_with_icc_reserving(&dir.path().join("missing.png"), |_, _, _, _| called = true)
             .unwrap_err();
     assert!(matches!(err, LoadError::Io(_)));
     assert!(!called);
@@ -361,6 +361,52 @@ fn open_image_does_not_flag_single_frame_files() {
     for path in [gif, tiff, png] {
         assert!(!open_image_with_icc(&path).unwrap().has_extra_frames);
     }
+}
+
+/// ICC プロファイルを埋め込んだ `side` px 四方の RGB TIFF を書き出す
+fn write_tiff_with_icc(path: &Path, side: u32, icc: &[u8]) {
+    let mut encoder = tiff::encoder::TiffEncoder::new(fs::File::create(path).expect("create tiff"))
+        .expect("tiff encoder");
+    let mut image = encoder
+        .new_image::<tiff::encoder::colortype::RGB8>(side, side)
+        .expect("new image");
+    image
+        .encoder()
+        .write_tag(tiff::tags::Tag::IccProfile, icc)
+        .expect("write icc");
+    let pixels = vec![255; (side * side * 3) as usize];
+    image.write_data(&pixels).expect("write data");
+}
+
+/// 画像のバイト数より大きい ICC プロファイルを持つ TIFF でもプロファイルを保持すること
+///
+/// `image` のデコーダはタグ値の読み込み上限が画像サイズに連動するため、小さい画像で検証する
+#[test]
+fn open_image_keeps_tiff_icc_larger_than_image() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // 値がエントリ内に収まる長さと、ファイル内の別の位置に置かれる長さの両方を確かめる
+    for (side, len) in [(1, 4), (1, 3 * 1024), (180, 4 * 1024), (16, 512 * 1024)] {
+        let path = dir.path().join(format!("{side}-{len}.tif"));
+        let icc: Vec<u8> = (0..=u8::MAX).cycle().take(len).collect();
+        write_tiff_with_icc(&path, side, &icc);
+        let loaded = open_image_with_icc(&path).expect("open tiff");
+        assert_eq!(loaded.icc_profile, Some(icc), "{side} px / {len} byte");
+    }
+}
+
+/// 上限を超える ICC プロファイルを持つ TIFF は埋め込みなしとして読み込むこと
+#[test]
+fn open_image_ignores_oversized_tiff_icc() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("huge-icc.tif");
+    let len = usize::try_from(MAX_ICC_PROFILE_BYTES).expect("usize") + 1;
+    write_tiff_with_icc(&path, 1, &vec![1; len]);
+    assert!(
+        open_image_with_icc(&path)
+            .expect("open tiff")
+            .icc_profile
+            .is_none()
+    );
 }
 
 // ======================================================================

@@ -46,11 +46,13 @@ export function marginPatch(margins: Sides<number>, side: SideKey, value: number
   return { margins: { ...margins, [side]: value } };
 }
 
-/** 出力形式に応じて表示する品質スライダー (`Original` は両方) */
-export function qualityControls(format: OutputFormat): { jpeg: boolean; webp: boolean } {
+/** 出力形式に応じて表示する形式ごとの設定 (`Original` はすべて) */
+export function qualityControls(format: OutputFormat): { png: boolean; jpeg: boolean; webp: boolean; gif: boolean } {
   return {
+    png: format === "Png" || format === "Original",
     jpeg: format === "Jpeg" || format === "Original",
     webp: format === "Webp" || format === "Original",
+    gif: format === "Gif" || format === "Original",
   };
 }
 

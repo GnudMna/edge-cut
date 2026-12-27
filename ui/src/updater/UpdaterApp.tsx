@@ -1,6 +1,6 @@
 // 更新プログラムの画面 (EdgeCutUpdater.exe が `?view=updater` で開く)
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 
 import { Button } from "../components/controls";
 import { Icon } from "../components/Icon";
@@ -14,6 +14,14 @@ export function UpdaterApp() {
   useEffect(() => {
     sendUpdater({ type: "ready" });
   }, []);
+
+  // ページが変わるたびに主ボタンへフォーカスする。主ボタンが無いページ (ダウンロード中の「中止」) は、
+  // Enter の連打で押さないようにフォーカスしない
+  const footer = useRef<HTMLElement>(null);
+  const kind = s?.page.kind;
+  useEffect(() => {
+    footer.current?.querySelector<HTMLButtonElement>(".btn-primary")?.focus();
+  }, [kind]);
 
   if (!s) return <div className="boot" />;
 
@@ -51,7 +59,7 @@ export function UpdaterApp() {
           ))}
           {d.log && <p className="muted small updater-log">詳細ログ: {d.log}</p>}
         </div>
-        <footer className="dialog-actions">
+        <footer className="dialog-actions" ref={footer}>
           <span className="updater-version muted small">現在 v{s.version}</span>
           {d.buttons.map((button) => (
             <Button key={button.action} variant={button.primary ? "primary" : "default"} onClick={() => press(button)}>

@@ -5,8 +5,8 @@ use image::{ColorType, DynamicImage, ImageFormat, Luma, LumaA, Rgba, RgbaImage};
 
 use super::*;
 use crate::consts::{
-    JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX, JPEG_QUALITY_MIN, WEBP_QUALITY_DEFAULT,
-    WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
+    GIF_SPEED_DEFAULT, GIF_SPEED_MAX, GIF_SPEED_MIN, JPEG_QUALITY_DEFAULT, JPEG_QUALITY_MAX,
+    JPEG_QUALITY_MIN, WEBP_QUALITY_DEFAULT, WEBP_QUALITY_MAX, WEBP_QUALITY_MIN,
 };
 use crate::dpi::Dpi;
 use crate::image_load::open_image_with_icc;
@@ -139,11 +139,73 @@ fn save_image_with_applies_webp_quality() {
     assert_ne!(lossy.to_rgba8(), noisy);
 }
 
+/// PNG の圧縮レベルが出力サイズに反映され、どのレベルでも画素が変わらないこと
+#[test]
+fn save_image_with_applies_png_compression() {
+    let dir = tempfile::tempdir().unwrap();
+    let img = DynamicImage::ImageRgb8(image::RgbImage::from_fn(256, 256, |x, y| {
+        let v = u8::try_from((x * x + y * 3) % 256).unwrap();
+        image::Rgb([v, v.wrapping_mul(7), v / 3])
+    }));
+    let save = |png_compression| {
+        let path = dir.path().join(format!("{png_compression:?}.png"));
+        let options = SaveOptions {
+            png_compression,
+            ..SaveOptions::default()
+        };
+        save_image_with(&img, None, None, &path, options).unwrap();
+        assert_eq!(image::open(&path).unwrap().to_rgb8(), img.to_rgb8());
+        std::fs::metadata(&path).unwrap().len()
+    };
+
+    let fast = save(PngCompression::Fast);
+    assert!(save(PngCompression::Balanced) < fast);
+    assert!(save(PngCompression::High) < fast);
+}
+
+/// GIF の速度が出力に反映され、範囲外の値は丸められること
+#[test]
+fn save_image_with_applies_gif_speed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    // 256 色を超える画像にして減色を起こす
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_fn(64, 64, |x, y| {
+        Rgba([
+            u8::try_from(x * 4).unwrap(),
+            u8::try_from(y * 4).unwrap(),
+            u8::try_from((x * y) % 256).unwrap(),
+            255,
+        ])
+    }));
+    let bytes_at = |speed: u8| {
+        let path = dir.join(format!("s{speed}.gif"));
+        save_image_with(
+            &img,
+            None,
+            None,
+            &path,
+            SaveOptions {
+                gif_speed: speed,
+                ..SaveOptions::default()
+            },
+        )
+        .expect("GIF 保存");
+        fs::read(path).expect("再読み込み")
+    };
+
+    // 速度で減色結果が変わる
+    assert_ne!(bytes_at(GIF_SPEED_MIN), bytes_at(GIF_SPEED_MAX));
+    // 範囲外の値は有効範囲の端と同じ結果になる
+    assert_eq!(bytes_at(0), bytes_at(GIF_SPEED_MIN));
+    assert_eq!(bytes_at(200), bytes_at(GIF_SPEED_MAX));
+}
+
 /// 既定のオプションが各品質の既定値で、`save_image` と同じ出力になること
 #[test]
 fn save_options_default_matches_save_image() {
     assert_eq!(SaveOptions::default().jpeg_quality, JPEG_QUALITY_DEFAULT);
     assert_eq!(SaveOptions::default().webp_quality, WEBP_QUALITY_DEFAULT);
+    assert_eq!(SaveOptions::default().gif_speed, GIF_SPEED_DEFAULT);
 
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -173,6 +235,27 @@ fn save_image_converts_16bit_for_jpeg() {
     ));
     save_image(&img, None, None, &path).expect("16bit 画像の JPEG 保存");
     assert!(path.is_file());
+}
+
+/// `.jfif` には JPEG として保存し、元の形式の維持でも拡張子を引き継ぐこと
+#[test]
+fn save_image_writes_jpeg_to_jfif() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let img = half_transparent_image();
+    let source = dir.join("photo.jfif");
+    save_image(&img, None, None, &source).expect("JFIF 保存");
+
+    // 中身は JPEG
+    let bytes = fs::read(&source).expect("read");
+    assert_eq!(
+        image::guess_format(&bytes).expect("推定"),
+        ImageFormat::Jpeg
+    );
+    // 元の形式で出力すると拡張子は `.jfif` のまま
+    let (saved, _) = save_trimmed_output(&img, None, None, &source, dir, OutputFormat::Original)
+        .expect("元の形式で保存");
+    assert_eq!(saved, dir.join("photo_trimmed.jfif"));
 }
 
 /// 全出力形式で各カラータイプの画像を保存・再読み込みできること
@@ -225,6 +308,22 @@ fn save_image_unknown_extension_keeps_existing_file() {
     assert_eq!(fs::read(&path).expect("read"), b"keep");
 }
 
+/// ロッシー WebP の寸法超過は対処の案内を含むエラーになること
+#[test]
+fn save_image_lossy_webp_too_large_keeps_guidance() {
+    let tmp = tempfile::tempdir().unwrap();
+    let path = tmp.path().join("wide.webp");
+    let img = DynamicImage::ImageRgb8(image::RgbImage::new(16_384, 1));
+
+    let error = save_image(&img, None, None, &path).expect_err("寸法超過");
+    assert_eq!(
+        error.to_string(),
+        "保存エラー: ロッシー WebP は幅・高さとも 16383 px までのため保存できません \
+         (現在 16384 x 1 px)。ロスレス (品質最大) か別の形式を選んでください"
+    );
+    assert!(!path.exists());
+}
+
 /// 既存ファイルを新しい内容で上書きし、一時ファイルを残さないこと
 #[test]
 fn save_image_overwrites_without_leaving_temp_file() {
@@ -263,9 +362,7 @@ fn save_image_embeds_icc_profile() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let icc = fake_icc(*b"RGB ");
-    // `image` の TIFF デコーダはタグ値の読み込み上限を画像バッファサイズに合わせるため、
-    // 極小画像だと ICC タグを読めない。実用的な大きさの画像で検証する
-    let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, Rgba([255, 0, 0, 255])));
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255])));
     for ext in ["png", "jpg", "tif", "webp"] {
         let path = dir.join(format!("out.{ext}"));
         save_image(&img, Some(&icc), None, &path).expect("保存");
@@ -392,6 +489,94 @@ fn save_image_flattens_gray_alpha_for_jpeg() {
     let right = reloaded.get_pixel(6, 4).0[0];
     assert!(left > 240, "left = {left}");
     assert!(right < 15, "right = {right}");
+}
+
+/// BMP / GIF は ICC プロファイルに従って画素を sRGB へ変換して保存すること
+///
+/// プロファイルを埋め込める PNG の画素は変換しない
+#[test]
+fn save_image_converts_pixels_to_srgb_for_bmp_and_gif() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    let icc = moxcms::ColorProfile::new_display_p3()
+        .encode()
+        .expect("プロファイル");
+    let source = [200, 100, 50, 255];
+    let img = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(8, 8, image::Rgba(source)));
+    let mut expected = img.to_rgba8();
+    assert!(crate::color::convert_to_srgb(&mut expected, &icc));
+    let expected = expected.get_pixel(0, 0).0;
+    assert_ne!(expected, source);
+
+    for (name, pixel) in [
+        ("out.bmp", expected),
+        ("out.gif", expected),
+        ("out.png", source),
+    ] {
+        let path = dir.path().join(name);
+        save_image(&img, Some(&icc), None, &path).expect("保存");
+        let loaded = open_image_with_icc(&path).expect("再読み込み");
+        assert_eq!(loaded.image.to_rgba8().get_pixel(0, 0).0, pixel, "{name}");
+    }
+}
+
+/// グレースケール画像は sRGB へ変換しても 8bit グレーの BMP で保存すること
+#[test]
+fn save_image_keeps_gray_bmp_after_srgb_conversion() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    let icc = moxcms::ColorProfile::new_gray_with_gamma(1.0)
+        .encode()
+        .expect("プロファイル");
+    let img = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(8, 8, image::Luma([128])));
+
+    let path = dir.path().join("out.bmp");
+    save_image(&img, Some(&icc), None, &path).expect("保存");
+
+    // ビット深度は BMP ヘッダで確認する
+    let bytes = std::fs::read(&path).expect("読み込み");
+    assert_eq!(u16::from_le_bytes([bytes[28], bytes[29]]), 8);
+    // リニア 0.5 は sRGB で約 188 になる
+    let loaded = open_image_with_icc(&path).expect("再読み込み");
+    let value = loaded.image.to_luma8().get_pixel(0, 0).0[0];
+    assert!(value > 128 + 40, "value = {value}");
+}
+
+/// グレースケール画像の RGB プロファイルでは BMP / GIF の画素を変換しないこと
+#[test]
+fn save_image_keeps_pixels_for_rgb_icc_on_grayscale_in_bmp_and_gif() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    let rgb_icc = moxcms::ColorProfile::new_display_p3()
+        .encode()
+        .expect("プロファイル");
+    let gray = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(8, 8, image::Luma([128])));
+
+    for name in ["out.bmp", "out.gif"] {
+        let path = dir.path().join(name);
+        save_image(&gray, Some(&rgb_icc), None, &path).expect("保存");
+        let loaded = open_image_with_icc(&path).expect("再読み込み");
+        assert_eq!(loaded.image.to_rgba8(), gray.to_rgba8(), "{name}");
+    }
+}
+
+/// GRAY プロファイルを持つカラー画像は、保存し直しても sRGB へ変換した色になること
+///
+/// ロスレス WebP のグレースケール画像は、読み込むと GRAY プロファイルを持つカラー画像になる
+#[test]
+fn save_image_converts_gray_icc_on_color_image() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    let icc = moxcms::ColorProfile::new_gray_with_gamma(1.0)
+        .encode()
+        .expect("プロファイル");
+    let img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([128; 3])));
+
+    for name in ["out.png", "out.bmp", "out.jpg", "out.tif", "out.webp"] {
+        let path = dir.path().join(name);
+        save_image(&img, Some(&icc), None, &path).expect("保存");
+        let loaded = open_image_with_icc(&path).expect("再読み込み");
+        assert_eq!(loaded.icc_profile, None, "{name}");
+        // リニア 0.5 は sRGB で約 188 になる
+        let value = loaded.image.to_rgb8().get_pixel(0, 0).0[0];
+        assert!(value > 128 + 40, "{name}: value = {value}");
+    }
 }
 
 /// ICC 非対応形式ではプロファイルを破棄して保存に成功すること

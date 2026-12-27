@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use image::DynamicImage;
 
-use crate::app::state::{App, IoMsg, SaveKind};
+use crate::app::state::{App, IoMsg, PendingOutput, SaveKind, UpdateUiPhase};
 use crate::dpi::Dpi;
 
 // ======================================================================
@@ -38,7 +38,13 @@ impl App {
         status: String,
         source_name: PathBuf,
     ) {
+        // 再計算の完了待ちの自動保存は、差し替えると結果が破棄されるため先に引き継ぐ
+        if mem::take(&mut self.trim_worker.auto_save_after) {
+            self.auto_save_replaced_image();
+        }
         self.image.prepare_for_load();
+        // 前の画像に対する保存・コピーの予約は引き継がない
+        self.trim_worker.pending_output = PendingOutput::default();
         self.status = status;
         self.image.original = Some(Arc::new(img));
         self.image.load_request_id = self.io.load_request_id;
@@ -93,36 +99,17 @@ impl App {
                         Err(msg) => self.status = format!("{msg}{note}"),
                     }
                 }
-                IoMsg::Saved { kind, result } => match (kind, result) {
-                    (SaveKind::Manual, Ok(path)) => {
-                        self.status = format!("保存完了: {}", path.display());
-                    }
-                    (SaveKind::Auto(_), Ok(path)) => {
-                        // 既存メッセージを上書きせず末尾に追記する。前回の追記が残っていれば置き換える
-                        let base = match self.io.auto_save_status.take() {
-                            Some((base, shown)) if shown == self.status => base,
-                            _ => mem::take(&mut self.status),
-                        };
-                        self.status = format!("{base}  (自動保存: {})", path.display());
-                        self.io.auto_save_status = Some((base, self.status.clone()));
-                    }
-                    (SaveKind::Auto(key), Err(msg)) => {
-                        // 失敗した内容は保存し直せるように記録を消す
-                        // 後続の保存が別の内容で始まっている場合は、その記録を残す
-                        if self.io.last_auto_save.as_ref() == Some(&key) {
-                            self.io.last_auto_save = None;
-                        }
-                        self.status = msg;
-                    }
-                    (SaveKind::Manual, Err(msg)) => self.status = msg,
-                },
+                IoMsg::Saved { kind, result } => self.apply_save_result(kind, result),
                 IoMsg::Copied { result } => match result {
                     Ok(()) => self.status = "クリップボードへコピーしました".into(),
-                    Err(msg) => self.status = msg,
+                    Err(msg) => {
+                        self.keep_failure_for_exit(&msg);
+                        self.status = msg;
+                    }
                 },
                 IoMsg::Pasted { request_id, result } => {
                     // 後続の読み込み・貼り付け・クリアで無効化された結果は捨てる
-                    if request_id != self.io.load_request_id {
+                    if request_id != self.io.paste_request_id {
                         continue;
                     }
                     match result {
@@ -143,7 +130,7 @@ impl App {
                 }
                 IoMsg::PastedFiles { request_id, paths } => {
                     // 後続の読み込み・貼り付け・クリアで無効化された結果は捨てる
-                    if request_id != self.io.load_request_id {
+                    if request_id != self.io.paste_request_id {
                         continue;
                     }
                     // ドロップと同じく、1 件ならプレビュー、複数またはフォルダなら一括トリミング
@@ -163,6 +150,50 @@ impl App {
             }
         }
         self.io.save_handles.retain(|h| !h.is_finished());
+    }
+
+    /// 保存の結果をステータスへ反映する
+    ///
+    /// # Arguments
+    /// * `kind` - 保存処理の種別
+    /// * `result` - 保存先パス (保存を省いた場合は `None`)、または失敗時のステータスメッセージ
+    fn apply_save_result(&mut self, kind: SaveKind, result: Result<Option<PathBuf>, String>) {
+        self.io.pending_saves = self.io.pending_saves.saturating_sub(1);
+        match (kind, result) {
+            (_, Ok(None)) => {}
+            (SaveKind::Manual, Ok(Some(path))) => {
+                self.status = format!("保存完了: {}", path.display());
+            }
+            (SaveKind::Auto(_), Ok(Some(path))) => {
+                // 既存メッセージを上書きせず末尾に追記する。前回の追記が残っていれば置き換える
+                let base = match self.io.auto_save_status.take() {
+                    Some((base, shown)) if shown == self.status => base,
+                    _ => mem::take(&mut self.status),
+                };
+                self.status = format!("{base}  (自動保存: {})", path.display());
+                self.io.auto_save_status = Some((base, self.status.clone()));
+            }
+            (SaveKind::Auto(key), Err(msg)) => {
+                self.keep_failure_for_exit(&msg);
+                // 失敗した内容は保存し直せるように記録を消す
+                // 後続の保存が別の内容で始まっている場合は、その記録を残す
+                if key.is_some() && self.io.last_auto_save == key {
+                    self.io.last_auto_save = None;
+                }
+                self.status = msg;
+            }
+            (SaveKind::Manual, Err(msg)) => {
+                self.keep_failure_for_exit(&msg);
+                self.status = msg;
+            }
+        }
+    }
+
+    /// 更新のための終了待ち中の失敗は、ステータスを読む前にウィンドウが閉じるため記録する
+    fn keep_failure_for_exit(&mut self, message: &str) {
+        if matches!(self.update.phase, UpdateUiPhase::Exiting) {
+            self.io.exit_failures.push(message.to_string());
+        }
     }
 }
 
@@ -220,7 +251,7 @@ mod tests {
     #[test]
     fn poll_io_applies_pasted_image() {
         let mut app = App::default();
-        let request_id = app.io.load_request_id;
+        let request_id = app.io.paste_request_id;
         app.io
             .tx
             .send(IoMsg::Pasted {
@@ -252,7 +283,7 @@ mod tests {
         app.io
             .tx
             .send(IoMsg::Pasted {
-                request_id: load_id,
+                request_id: app.io.paste_request_id,
                 result: Err("クリップボードに画像がありません".into()),
             })
             .unwrap();
@@ -290,7 +321,7 @@ mod tests {
         app.io
             .tx
             .send(IoMsg::Pasted {
-                request_id: load_id,
+                request_id: app.io.paste_request_id,
                 result: Ok(make_test_image()),
             })
             .unwrap();
@@ -321,7 +352,7 @@ mod tests {
         make_test_image().save(&path).unwrap();
 
         let mut app = App::default();
-        let request_id = app.io.load_request_id;
+        let request_id = app.io.paste_request_id;
         app.io
             .tx
             .send(IoMsg::PastedFiles {
@@ -344,7 +375,7 @@ mod tests {
     #[test]
     fn poll_io_reports_unsupported_pasted_file() {
         let mut app = App::default();
-        let request_id = app.io.load_request_id;
+        let request_id = app.io.paste_request_id;
         app.io
             .tx
             .send(IoMsg::PastedFiles {
@@ -363,7 +394,7 @@ mod tests {
     #[test]
     fn clear_image_discards_pending_pasted_files() {
         let mut app = App::default();
-        let request_id = app.io.load_request_id;
+        let request_id = app.io.paste_request_id;
         app.clear_image();
         app.io
             .tx
@@ -381,7 +412,7 @@ mod tests {
     #[test]
     fn clear_image_discards_pending_paste_result() {
         let mut app = App::default();
-        let request_id = app.io.load_request_id;
+        let request_id = app.io.paste_request_id;
         app.clear_image();
         app.io
             .tx

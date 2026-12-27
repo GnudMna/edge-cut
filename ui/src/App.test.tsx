@@ -1,19 +1,23 @@
 // @vitest-environment jsdom
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { App } from "./App";
-import { captureCommands, snapshot } from "./test/helpers";
+import { stubPaneEnvironment } from "./test/canvas";
+import { captureCommands, IMAGE, snapshot } from "./test/helpers";
 import type { Snapshot } from "./types";
 
 let commands: () => unknown[];
 
 beforeEach(() => {
   commands = captureCommands();
+  stubPaneEnvironment();
 });
 afterEach(() => {
   cleanup();
   localStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
   delete document.documentElement.dataset.theme;
 });
 
@@ -24,7 +28,21 @@ function open(s: Snapshot): () => unknown[] {
   return () => commands().slice(1);
 }
 
-const running = { running: true, processed: 0, total: 2, errors: [], errorsOpen: false };
+/** プレビューが配色を読むたびに、その時点の `data-theme` を記録する */
+function recordDrawnThemes(): (string | undefined)[] {
+  // 何を呼んでも何もしない描画コンテキスト
+  const ctx = new Proxy({}, { get: () => () => null, set: () => true });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  const drawn: (string | undefined)[] = [];
+  const original = window.getComputedStyle.bind(window);
+  vi.spyOn(window, "getComputedStyle").mockImplementation((el) => {
+    if (el.classList.contains("pane")) drawn.push(document.documentElement.dataset.theme);
+    return original(el);
+  });
+  return drawn;
+}
+
+const running = { running: true, processed: 0, total: 2, errors: [], aspectSkipped: [], extraFramesDropped: [], errorsOpen: false };
 
 describe("App", () => {
   it("表示の準備ができたら ready を送る", () => {
@@ -36,6 +54,26 @@ describe("App", () => {
     const s = snapshot();
     open({ ...s, prefs: { ...s.prefs, theme: "Dark" } });
     expect(document.documentElement.dataset.theme).toBe("dark");
+  });
+
+  it("テーマを切り替えると、切り替え後の配色でプレビューを描き直す", () => {
+    const drawn = recordDrawnThemes();
+    const s = snapshot({ image: IMAGE });
+    open(s);
+    act(() => window.__edgecut?.receive({ ...s, prefs: { ...s.prefs, theme: "Dark" } }));
+    expect(drawn.at(-1)).toBe("dark");
+    act(() => window.__edgecut?.receive({ ...s, prefs: { ...s.prefs, theme: "Light" } }));
+    expect(drawn.at(-1)).toBe("light");
+  });
+
+  it("OS の配色が変わると、プレビューを描き直す", () => {
+    const drawn = recordDrawnThemes();
+    open(snapshot({ image: IMAGE }));
+    const count = drawn.length;
+    act(() => {
+      window.matchMedia("(prefers-color-scheme: dark)").dispatchEvent(new Event("change"));
+    });
+    expect(drawn.length).toBeGreaterThan(count);
   });
 
   it("Esc で一括トリミングを中止する", () => {
@@ -50,6 +88,25 @@ describe("App", () => {
     act(() => input.focus());
     fireEvent.keyDown(input, { key: "Escape" });
     expect(sent()).toEqual([]);
+  });
+
+  it("数値入力中の Ctrl+S は値を確定させてから保存する", () => {
+    const sent = open(snapshot());
+    const input = screen.getByRole("textbox", { name: "許容度" });
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "20" } });
+    fireEvent.keyDown(input, { key: "s", ctrlKey: true });
+    expect(sent()).toEqual([{ type: "setTrim", patch: { tolerance: 20 }, live: false }, { type: "save" }]);
+  });
+
+  it("背景色の編集中の Ctrl+S は色を送ってから保存する", () => {
+    const sent = open(snapshot({ background: { color: [255, 255, 255, 255], manual: true, picking: false } }));
+    fireEvent.click(screen.getByTitle("クリックして背景色を直接編集"));
+    const input = screen.getByRole("textbox", { name: "R" });
+    act(() => input.focus());
+    fireEvent.change(input, { target: { value: "20" } });
+    fireEvent.keyDown(input, { key: "s", ctrlKey: true });
+    expect(sent()).toEqual([expect.objectContaining({ type: "setBackground" }), { type: "save" }]);
   });
 
   it.each([

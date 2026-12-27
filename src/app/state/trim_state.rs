@@ -32,6 +32,15 @@ pub(in crate::app) struct TrimPreview {
     pub aspect_skip: Option<AspectSkip>,
 }
 
+/// 再計算中に要求され、完了後に実行する出力
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::app) struct PendingOutput {
+    /// 保存ダイアログを開く
+    pub save: bool,
+    /// クリップボードへコピーする
+    pub copy: bool,
+}
+
 /// プレビュートリミングのバックグラウンド処理
 pub(in crate::app) struct TrimWorkerState {
     /// 専用ワーカースレッドへのジョブ送信
@@ -48,6 +57,10 @@ pub(in crate::app) struct TrimWorkerState {
     pub refresh_orig_tex: bool,
     /// 次回完了後に自動保存するか
     pub auto_save_after: bool,
+    /// 次回完了後に実行する手動の保存・コピー
+    pub pending_output: PendingOutput,
+    /// アスペクト比の未適用を表示する前のステータスと、表示した文
+    pub aspect_notice: Option<(String, &'static str)>,
 }
 
 impl TrimWorkerState {
@@ -62,6 +75,8 @@ impl TrimWorkerState {
             debounce_until: None,
             refresh_orig_tex: false,
             auto_save_after: false,
+            pending_output: PendingOutput::default(),
+            aspect_notice: None,
         }
     }
 
@@ -87,5 +102,6 @@ impl TrimWorkerState {
         self.debounce_until = None;
         self.refresh_orig_tex = false;
         self.auto_save_after = false;
+        self.pending_output = PendingOutput::default();
     }
 }

@@ -1,6 +1,6 @@
 // 画面全体の組み立て・テーマ・キーボードショートカット
 
-import { useEffect, useRef } from "react";
+import { useEffect, useLayoutEffect, useRef } from "react";
 
 import { send, useSnapshot } from "./bridge";
 import { Dialogs } from "./components/Dialogs";
@@ -41,7 +41,8 @@ export function App() {
 /** 配色テーマを `<html data-theme>` に反映する (`System` のときは OS の設定に任せる) */
 function useTheme(s: Snapshot | null) {
   const theme = s?.prefs.theme;
-  useEffect(() => {
+  // プレビューの canvas は描画の副作用で配色を読むため、子のどの `useEffect` よりも先に反映する
+  useLayoutEffect(() => {
     const root = document.documentElement;
     if (!theme || theme === "System") delete root.dataset.theme;
     else root.dataset.theme = theme === "Dark" ? "dark" : "light";
@@ -76,12 +77,20 @@ function useShortcuts(s: Snapshot | null) {
         },
       );
       if (!outcome.handled) return;
+      // 保存・一括処理は入力中の値も反映するため、先にフォーカスを外して確定させる
+      if (shortcut === "save" || shortcut === "batchTrim") commitTextInput();
       if (outcome.command) send(outcome.command);
       e.preventDefault();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
+}
+
+/** 入力中の欄があればフォーカスを外す (各入力欄は `onBlur` で値を確定する) */
+function commitTextInput() {
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && isTextInput(active)) active.blur();
 }
 
 /**

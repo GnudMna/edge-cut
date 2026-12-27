@@ -2,7 +2,7 @@
 //
 // 元画像のプレビュー画像 (大きな画像は縮小済み) を canvas に描き、トリミング後の表示も同じ画像から切り出す
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState } from "react";
 
 import { cssColor, rgbHex } from "../lib/format";
 import {
@@ -10,10 +10,12 @@ import {
   MAX_ZOOM,
   type PaneView,
   WHEEL_STEP,
+  clampView,
   effectiveZoom,
   fitZoom,
   panBy,
   paneToContent,
+  wheelAt,
   zoomAt,
 } from "../lib/viewport";
 import { canPanContent, contentBounds, insideImage, previewPixel, toRgba } from "../lib/pane";
@@ -56,7 +58,7 @@ function checkerPattern(ctx: CanvasRenderingContext2D, dpr: number, el: HTMLElem
   return ctx.createPattern(tile, "repeat");
 }
 
-export function Pane({ kind, bitmap, width, height, trim, view, onViewChange, picking, onPick, label }: PaneProps) {
+export function Pane({ kind, bitmap, width, height, trim, view: requested, onViewChange, picking, onPick, label }: PaneProps) {
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const [size, setSize] = useState({ w: 0, h: 0, dpr: window.devicePixelRatio || 1 });
@@ -70,6 +72,8 @@ export function Pane({ kind, bitmap, width, height, trim, view, onViewChange, pi
     () => ({ contentW: bounds.w, contentH: bounds.h, paneW: size.w, paneH: size.h, dpr: size.dpr }),
     [bounds.w, bounds.h, size.w, size.h, size.dpr],
   );
+  // 移動した後に内容が縮んでも画面外へ出ないよう、描画と操作には範囲内に収めた位置を使う
+  const view = clampView(requested, frame);
   const zoom = effectiveZoom(view, frame);
   const canPan = canPanContent(bounds, zoom, size);
 
@@ -85,6 +89,14 @@ export function Pane({ kind, bitmap, width, height, trim, view, onViewChange, pi
     const ro = new ResizeObserver(update);
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+
+  // OS の配色が変わると CSS 変数だけが切り替わるため、再描画して canvas の色を合わせる
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
+  useEffect(() => {
+    const scheme = window.matchMedia("(prefers-color-scheme: dark)");
+    scheme.addEventListener("change", redraw);
+    return () => scheme.removeEventListener("change", redraw);
   }, []);
 
   // スポイトで色を読むため、プレビュー画像を読み取り用の canvas に写しておく
@@ -238,8 +250,7 @@ export function Pane({ kind, bitmap, width, height, trim, view, onViewChange, pi
       onWheel={(e) => {
         const r = wrapRef.current?.getBoundingClientRect();
         if (!r) return;
-        const factor = e.deltaY < 0 ? WHEEL_STEP : 1 / WHEEL_STEP;
-        onViewChange(zoomAt(view, frame, zoom * factor, e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2));
+        onViewChange(wheelAt(view, frame, e, e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2));
       }}
       onPointerDown={(e) => {
         if (e.button !== 0 && e.button !== 1) return;

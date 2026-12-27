@@ -1,9 +1,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use image::ColorType;
+
 use super::runner::{
-    estimate_peak_bytes, max_output_bytes, run_batch_trim_with_workers, run_batch_with,
+    SavedFile, estimate_peak_bytes, max_output_bytes, output_color_bytes,
+    run_batch_trim_with_workers, run_batch_with,
 };
 use super::*;
 use crate::consts::{MAX_IMAGE_HEIGHT, MAX_IMAGE_PIXELS, MAX_IMAGE_WIDTH, PADDING_MAX};
@@ -97,6 +101,34 @@ fn max_output_bytes_covers_aspect_expand() {
 fn max_output_bytes_is_capped_by_image_limits() {
     let bytes = max_output_bytes(MAX_IMAGE_WIDTH, MAX_IMAGE_HEIGHT, 1, None);
     assert!(bytes <= MAX_IMAGE_PIXELS);
+}
+
+/// 背景色の指定で色形式が広がる場合だけ、出力の見積もりが増えること
+#[test]
+fn output_color_bytes_grows_only_when_color_type_widens() {
+    let red = Some([255, 0, 0, 255]);
+    let clear = Some([0, 0, 0, 0]);
+    let white = Some([255, 255, 255, 255]);
+    let cases = [
+        // 色形式が変わらない指定
+        (ColorType::Rgb8, None, 3),
+        (ColorType::Rgb8, red, 3),
+        (ColorType::Rgba8, clear, 4),
+        (ColorType::L8, white, 1),
+        // 透過ありやカラーへ広がる指定
+        (ColorType::Rgb8, clear, 4),
+        (ColorType::L8, clear, 2),
+        (ColorType::L8, red, 3),
+        (ColorType::La8, red, 4),
+        (ColorType::L16, red, 6),
+    ];
+    for (color, fill, bytes_per_pixel) in cases {
+        assert_eq!(
+            output_color_bytes(10, 5, color, fill),
+            10 * 5 * bytes_per_pixel,
+            "{color:?} {fill:?}"
+        );
+    }
 }
 
 /// 見積もりの計算がオーバーフローせず飽和すること
@@ -491,6 +523,88 @@ fn batch_parallel_avoids_collisions_between_workers() {
     }
 }
 
+/// 出力名が重なる入力は、渡した順や処理時間に関係なくパス順に保存すること
+///
+/// 拡張子だけが違う入力を PNG へ変換し、上書きの有無の両方で確認する
+#[test]
+fn batch_numbers_colliding_outputs_in_path_order() {
+    let ws = TempDir::new();
+    let green = [0, 128, 0, 255];
+    let red = [255, 0, 0, 255];
+    // パス順で先の `a.bmp` を大きくして、並列なら後に終わるようにする
+    let bmp = ws.path("a.bmp");
+    bordered_rgba(1200, 900, 2, [255, 255, 255, 255], green)
+        .save(&bmp)
+        .expect("write bmp");
+    let tif = ws.path("a.tif");
+    bordered_rgba(12, 8, 2, [255, 255, 255, 255], red)
+        .save(&tif)
+        .expect("write tif");
+    let inputs = [tif, bmp];
+
+    for overwrite in [false, true] {
+        let out = ws.path(&format!("out_{overwrite}"));
+        fs::create_dir_all(&out).expect("out dir");
+        let params = BatchTrimParams {
+            format: OutputFormat::Png,
+            save_options: SaveOptions {
+                overwrite,
+                ..SaveOptions::default()
+            },
+            ..default_params()
+        };
+        let cancel = AtomicBool::new(false);
+        let result = run_batch_trim_with_workers(&inputs, &out, params, &cancel, |_, _| {}, 4);
+
+        assert_eq!(result.saved, 2, "{:?}", result.errors);
+        // 連番なしの名前は常に `a.bmp` の出力になる
+        for (name, color) in [("a_trimmed.png", green), ("a_trimmed_2.png", red)] {
+            let saved = image::open(out.join(name)).expect("open").to_rgba8();
+            assert_eq!(
+                saved.get_pixel(0, 0).0,
+                color,
+                "overwrite={overwrite} {name}"
+            );
+        }
+    }
+}
+
+/// 同名の入力の処理中にキャンセルした場合は、残りの同名の入力を処理しないこと
+///
+/// 別名の入力を加えてまとまりを 2 つにし、並列の場合も複数のワーカーで処理する
+#[test]
+fn batch_cancel_stops_within_same_name_inputs() {
+    let inputs: Vec<PathBuf> = ["a.bmp", "a.jpg", "a.png", "b.png"]
+        .iter()
+        .map(PathBuf::from)
+        .collect();
+
+    for workers in [1, 4] {
+        let cancel = AtomicBool::new(false);
+        let processed = Mutex::new(Vec::new());
+        let result = run_batch_with(
+            &inputs,
+            Path::new("out"),
+            &cancel,
+            |_, _| {},
+            workers,
+            |path| {
+                processed.lock().expect("lock").push(path.to_path_buf());
+                cancel.store(true, Ordering::Relaxed);
+                Ok(SavedFile::default())
+            },
+        );
+
+        assert!(result.cancelled);
+        // `a` のまとまりは先頭の 1 件で打ち切る
+        // 並列の場合は、キャンセル前に着手した `b.png` も処理されることがある
+        let processed = processed.into_inner().expect("lock");
+        assert_eq!(result.saved, processed.len());
+        assert!(!processed.contains(&inputs[1]), "workers={workers}");
+        assert!(!processed.contains(&inputs[2]), "workers={workers}");
+    }
+}
+
 /// 開始前にキャンセル済みなら 1 件も処理せず、キャンセル扱いになること
 #[test]
 fn batch_parallel_cancelled_before_start_processes_nothing() {
@@ -551,7 +665,7 @@ fn batch_counts_panicked_file_as_error_and_continues() {
         .collect();
     let process = |path: &Path| {
         assert!(path != Path::new("boom.png"), "テスト用の panic");
-        Ok(false)
+        Ok(SavedFile::default())
     };
 
     // 逐次・並列のどちらでも panic を呼び出し元へ伝えない
@@ -600,6 +714,73 @@ fn batch_errors_show_input_paths_for_same_named_files() {
         );
     }
     assert_ne!(result.errors[0], result.errors[1]);
+}
+
+/// アスペクト比を適用できないファイルは保存したうえで、入力パスと理由を記録すること
+#[test]
+fn batch_reports_files_saved_without_aspect() {
+    let ws = TempDir::new();
+    let out = ws.path("out");
+    fs::create_dir_all(&out).expect("out dir");
+    let inputs = [ws.path("a.png"), ws.path("b.png")];
+    for p in &inputs {
+        write_bordered_png(p);
+    }
+    // 極端な比率へ広げて、出力サイズの上限を超えさせる
+    let mut params = default_params();
+    params.trim.aspect = Some(AspectRatio {
+        w: MAX_IMAGE_WIDTH,
+        h: 1,
+        fit: AspectFit::Expand,
+    });
+
+    // 上書きの有無で保存の経路が分かれる
+    for overwrite in [false, true] {
+        params.save_options.overwrite = overwrite;
+        let cancel = AtomicBool::new(false);
+        let result = run_batch_trim(&inputs, &out, params, &cancel, |_, _| {});
+
+        assert_eq!(result.saved, 2);
+        assert_eq!(result.errors, Vec::<String>::new());
+        assert_eq!(result.aspect_skipped.len(), 2);
+        for (entry, input) in result.aspect_skipped.iter().zip(&inputs) {
+            assert!(
+                entry.starts_with(&format!("{}: ", input.display())),
+                "{entry}"
+            );
+            assert!(entry.contains("出力サイズの上限"), "{entry}");
+        }
+    }
+}
+
+/// 複数ページのファイルは先頭を保存したうえで、入力パスを記録すること
+#[test]
+fn batch_reports_files_saved_with_first_frame_only() {
+    let ws = TempDir::new();
+    let out = ws.path("out");
+    fs::create_dir_all(&out).expect("out dir");
+    let inputs = [ws.path("pages.tiff"), ws.path("still.png")];
+    let file = fs::File::create(&inputs[0]).expect("create tiff");
+    let mut encoder = tiff::encoder::TiffEncoder::new(file).expect("tiff encoder");
+    for _ in 0..2 {
+        encoder
+            .write_image::<tiff::encoder::colortype::Gray8>(2, 2, &[0; 4])
+            .expect("write page");
+    }
+    write_bordered_png(&inputs[1]);
+    let mut params = default_params();
+
+    // 上書きの有無で保存の経路が分かれる
+    for overwrite in [false, true] {
+        params.save_options.overwrite = overwrite;
+        let cancel = AtomicBool::new(false);
+        let result = run_batch_trim(&inputs, &out, params, &cancel, |_, _| {});
+
+        assert_eq!(result.saved, 2);
+        assert_eq!(result.errors, Vec::<String>::new());
+        assert_eq!(result.extra_frames_dropped.len(), 1);
+        assert!(result.extra_frames_dropped[0].starts_with(&format!("{}: ", inputs[0].display())));
+    }
 }
 
 /// 空の入力では何もせず正常終了すること

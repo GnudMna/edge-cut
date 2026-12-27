@@ -10,7 +10,7 @@ use std::io::Cursor;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 
-use minisign::KeyPair;
+use minisign::{KeyAlgorithm, KeyPair};
 use sha2::{Digest, Sha256};
 
 use super::check::check_for_update_at;
@@ -51,7 +51,8 @@ impl Release {
             msi: format!("msi payload for {version}")
                 .repeat(2000)
                 .into_bytes(),
-            key_pair: KeyPair::generate_unencrypted_keypair().expect("keypair"),
+            key_pair: KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519)
+                .expect("keypair"),
         }
     }
 
@@ -589,7 +590,7 @@ fn interrupted_asset_download_fails() {
 fn asset_signed_by_untrusted_key_is_rejected() {
     let release = Release::new("90.0.12");
     let guard = WorkDirGuard::new(&release.version);
-    let attacker = KeyPair::generate_unencrypted_keypair().expect("keypair");
+    let attacker = KeyPair::generate_unencrypted_keypair(KeyAlgorithm::Ed25519).expect("keypair");
     let mut routes = release.routes();
     routes.insert(
         release.signature_path(),

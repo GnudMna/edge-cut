@@ -1,12 +1,13 @@
 //! プレビュートリミングのスケジュールと背景色の設定
 
+use std::mem;
 use std::sync::Arc;
 use std::sync::mpsc::TryRecvError;
 use std::time::{Duration, Instant};
 
 use image::DynamicImage;
 
-use crate::app::state::App;
+use crate::app::state::{App, PendingOutput};
 use crate::app::trim_worker::TrimJob;
 use crate::consts::TRIM_DEBOUNCE_MS;
 use crate::trim::{AspectSkip, TrimInfo};
@@ -105,13 +106,59 @@ impl App {
             self.background.bg_color = Some(preview.background);
             self.image.cache_key = Some(preview.params);
             self.trim_worker.in_flight = false;
-            if let Some(skip) = preview.aspect_skip {
-                self.status = aspect_skip_message(skip).into();
-            }
+            self.apply_aspect_notice(preview.aspect_skip);
 
             if self.trim_worker.auto_save_after {
                 self.trim_worker.auto_save_after = false;
                 self.auto_save_if_enabled();
+            }
+            let pending = mem::take(&mut self.trim_worker.pending_output);
+            if pending.copy {
+                self.copy_trimmed_to_clipboard();
+            }
+            if pending.save {
+                self.open_save_dialog();
+            }
+        }
+    }
+
+    /// アスペクト比の未適用の表示を、最新のトリミング結果に合わせる
+    ///
+    /// 適用できた場合と指定を外した場合は、未適用の表示を出す前のステータスへ戻す。
+    /// ほかのメッセージに置き換わっている場合は変えない
+    ///
+    /// # Arguments
+    /// * `skip` - 最新の結果でアスペクト比の固定が適用されなかった理由
+    fn apply_aspect_notice(&mut self, skip: Option<AspectSkip>) {
+        if let Some((previous, message)) = self.trim_worker.aspect_notice.take()
+            && let Some(suffix) = self.status.strip_prefix(message)
+        {
+            // 未適用の表示の後ろに自動保存先が追記されている場合は、追記を残す
+            let restored = format!("{previous}{suffix}");
+            if let Some((base, shown)) = &mut self.io.auto_save_status
+                && *shown == self.status
+            {
+                base.clone_from(&previous);
+                shown.clone_from(&restored);
+            }
+            self.status = restored;
+        }
+
+        let Some(skip) = skip else {
+            return;
+        };
+        let message = skip.message();
+        // 自動保存先の追記は未適用の表示へ引き継ぎ、戻す先には含めない (戻すときに二重になるため)
+        match &mut self.io.auto_save_status {
+            Some((base, shown)) if *shown == self.status => {
+                let previous = mem::replace(base, message.into());
+                *shown = shown.replacen(&previous, message, 1);
+                self.status.clone_from(shown);
+                self.trim_worker.aspect_notice = Some((previous, message));
+            }
+            _ => {
+                let previous = mem::replace(&mut self.status, message.into());
+                self.trim_worker.aspect_notice = Some((previous, message));
             }
         }
     }
@@ -126,6 +173,7 @@ impl App {
         self.image.info = None;
         self.image.cache_key = None;
         self.trim_worker.auto_save_after = false;
+        self.trim_worker.pending_output = PendingOutput::default();
         self.status = message;
     }
 
@@ -143,9 +191,12 @@ impl App {
         self.image.trim_target()
     }
 
-    /// 現在の設定でのトリミング結果があり、保存・コピーできるかどうか
-    pub(in crate::app) fn has_current_trim(&self) -> bool {
-        self.image.info.is_some() && !self.trim_worker.is_busy()
+    /// 保存・コピーの操作を受け付けるかどうか
+    ///
+    /// 再計算中も受け付け、完了後の結果で実行する。操作の途中でボタンを無効にすると、
+    /// 数値欄の確定を兼ねたクリックが失われるため、前回の結果がある間は有効にする
+    pub(in crate::app) fn can_request_output(&self) -> bool {
+        self.image.info.is_some()
     }
 
     fn start_trim_worker(&mut self) {
@@ -216,16 +267,6 @@ impl App {
     }
 }
 
-/// アスペクト比の固定が適用されなかった理由をステータス用の文にする
-fn aspect_skip_message(skip: AspectSkip) -> &'static str {
-    match skip {
-        AspectSkip::SizeLimit => "アスペクト比を固定できません: 結果が出力サイズの上限を超えます",
-        AspectSkip::OutsideImage => {
-            "アスペクト比を固定できません: 切り詰めると画像の範囲外になります"
-        }
-    }
-}
-
 // ======================================================================
 // テスト
 // ======================================================================
@@ -240,7 +281,7 @@ mod tests {
         make_test_image, poll_trim_until_idle, trimmed_image_state,
     };
     use crate::app::state::{App, ImageState, TrimWorkerResult};
-    use crate::trim::TrimOptions;
+    use crate::trim::{AspectSkip, TrimOptions};
 
     // ======================================================================
     // schedule_trim() / poll_trim_work()
@@ -375,8 +416,86 @@ mod tests {
         assert!(!app.trim_worker.auto_save_after);
         assert!(app.image.info.is_none());
         assert!(app.image.cache_key.is_none());
-        assert!(!app.has_current_trim());
+        assert!(!app.can_request_output());
         assert!(app.status.contains("boom"), "status: {}", app.status);
+    }
+
+    /// アスペクト比を固定できるようになったら、未適用の表示を消して元のステータスへ戻すこと
+    #[test]
+    fn aspect_notice_is_removed_when_resolved() {
+        let mut app = App {
+            status: "読み込み完了: a.png".into(),
+            ..App::default()
+        };
+
+        // 理由が変わっても、戻す先は最初の未適用より前のステータス
+        for skip in [AspectSkip::SizeLimit, AspectSkip::OutsideImage] {
+            app.apply_aspect_notice(Some(skip));
+            assert_eq!(app.status, skip.message());
+        }
+        app.apply_aspect_notice(None);
+
+        assert_eq!(app.status, "読み込み完了: a.png");
+    }
+
+    /// 未適用の表示の後に出たメッセージは、固定できるようになっても変えないこと
+    #[test]
+    fn aspect_notice_resolution_keeps_newer_status() {
+        let mut app = App::default();
+        app.apply_aspect_notice(Some(AspectSkip::SizeLimit));
+        app.status = "クリップボードへコピーしました".into();
+
+        app.apply_aspect_notice(None);
+
+        assert_eq!(app.status, "クリップボードへコピーしました");
+    }
+
+    /// 自動保存先が追記されていても未適用の表示だけを消し、追記が二重にならないこと
+    #[test]
+    fn aspect_notice_resolution_keeps_single_auto_save_note() {
+        let mut app = App {
+            status: "読み込み完了: a.png".into(),
+            ..App::default()
+        };
+        let append_auto_save = |app: &mut App, path: &str| {
+            // 受信処理と同じく、前回の追記が残っていれば置き換える
+            let base = match app.io.auto_save_status.take() {
+                Some((base, shown)) if shown == app.status => base,
+                _ => app.status.clone(),
+            };
+            app.status = format!("{base}  (自動保存: {path})");
+            app.io.auto_save_status = Some((base, app.status.clone()));
+        };
+
+        app.apply_aspect_notice(Some(AspectSkip::SizeLimit));
+        append_auto_save(&mut app, "1.png");
+        app.apply_aspect_notice(Some(AspectSkip::SizeLimit));
+        append_auto_save(&mut app, "2.png");
+        app.apply_aspect_notice(None);
+
+        assert_eq!(app.status, "読み込み完了: a.png  (自動保存: 2.png)");
+        assert_eq!(
+            app.io.auto_save_status,
+            Some(("読み込み完了: a.png".into(), app.status.clone()))
+        );
+    }
+
+    /// 新しい自動保存がないまま未適用の表示を出し直しても、自動保存先の追記を残すこと
+    #[test]
+    fn aspect_notice_keeps_auto_save_note_without_new_save() {
+        let mut app = App {
+            status: "読み込み完了: a.png  (自動保存: 1.png)".into(),
+            ..App::default()
+        };
+        app.io.auto_save_status = Some(("読み込み完了: a.png".into(), app.status.clone()));
+
+        for skip in [AspectSkip::SizeLimit, AspectSkip::OutsideImage] {
+            app.apply_aspect_notice(Some(skip));
+            assert_eq!(app.status, format!("{}  (自動保存: 1.png)", skip.message()));
+        }
+        app.apply_aspect_notice(None);
+
+        assert_eq!(app.status, "読み込み完了: a.png  (自動保存: 1.png)");
     }
 
     /// 検出が失敗しても、同じ結果で届いた元画像テクスチャは反映すること
