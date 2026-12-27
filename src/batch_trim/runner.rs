@@ -11,6 +11,8 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Mutex, PoisonError, mpsc};
 use std::thread;
 
+use image::ColorType;
+
 use super::error::BatchFileError;
 use super::memory_budget::MemoryBudget;
 use super::result::{BatchTrimParams, BatchTrimResult};
@@ -21,7 +23,10 @@ use crate::consts::{
 use crate::image_load::{LoadedImage, open_image_with_icc_reserving};
 use crate::image_output::{save_image_unique_with, save_trimmed_output_with, trimmed_file_stem};
 use crate::panic_message::catch_panic;
-use crate::trim::{AspectFit, AspectRatio, AspectSkip, apply_trim, detect_trim_with_options};
+use crate::trim::{
+    AspectFit, AspectRatio, AspectSkip, apply_trim_with_icc, detect_trim_with_options,
+    widened_color,
+};
 
 /// 先頭の 1 フレームだけを保存したファイルの一覧に示す理由
 const EXTRA_FRAMES_REASON: &str =
@@ -358,13 +363,17 @@ fn process_one(
             has_extra_frames,
         },
         _permit,
-    ) = open_image_with_icc_reserving(path, |width, height, decoded_bytes| {
-        let output_bytes =
-            max_output_bytes(width, height, decoded_bytes, params.trim.aspect.as_ref());
+    ) = open_image_with_icc_reserving(path, |width, height, decoded_bytes, color| {
+        let output_bytes = max_output_bytes(
+            width,
+            height,
+            output_color_bytes(width, height, color, params.trim.bg_override),
+            params.trim.aspect.as_ref(),
+        );
         budget.acquire(estimate_peak_bytes(decoded_bytes, output_bytes))
     })?;
     let bounds = detect_trim_with_options(&image, &params.trim);
-    let trimmed = apply_trim(&image, &bounds.info);
+    let (trimmed, icc_profile) = apply_trim_with_icc(&image, &bounds.info, icc_profile.as_deref());
     // エンコード中のピークを見積もり内に収めるため、元画像は切り出し後すぐに解放する
     drop(image);
     if params.save_options.overwrite {
@@ -401,7 +410,7 @@ fn process_one(
         let stem = numbered(nth);
         save_image_unique_with(
             &trimmed,
-            icc_profile.as_deref(),
+            icc_profile,
             dpi,
             out_dir,
             &stem,
@@ -416,7 +425,7 @@ fn process_one(
     }
     let (_, file_renamed) = save_trimmed_output_with(
         &trimmed,
-        icc_profile.as_deref(),
+        icc_profile,
         dpi,
         path,
         out_dir,
@@ -473,6 +482,28 @@ pub(super) fn max_output_bytes(
     max_pixels(width, height)
         .max(max_pixels(height, width))
         .saturating_mul(bytes_per_pixel)
+}
+
+/// 元画像と同じ大きさの画像を、出力の色形式で持つ場合のバイト数
+///
+/// 手動指定の背景色を元の色形式で表せない場合は、透過ありやカラーの形式で出力する
+///
+/// # Arguments
+/// * `width` - 元画像の幅 (px)
+/// * `height` - 元画像の高さ (px)
+/// * `color` - デコード後の色形式
+/// * `bg_override` - 手動指定の背景色。自動検出の色は元の色形式で表せる
+///
+/// # Returns
+/// * `u64` - バイト数
+pub(super) fn output_color_bytes(
+    width: u32,
+    height: u32,
+    color: ColorType,
+    bg_override: Option<[u8; 4]>,
+) -> u64 {
+    let color = bg_override.map_or(color, |fill| widened_color(color, fill));
+    u64::from(width) * u64::from(height) * u64::from(color.bytes_per_pixel())
 }
 
 /// 1 ファイルのピークメモリを見積もる

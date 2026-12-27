@@ -18,7 +18,7 @@ use super::waker::Waker;
 use crate::color::convert_to_srgb;
 use crate::image_load::{check_dimensions, validate_clipboard_rgba};
 use crate::panic_message::catch_panic;
-use crate::trim::{TrimInfo, apply_trim};
+use crate::trim::{TrimInfo, apply_trim_with_icc};
 
 // ======================================================================
 // ジョブ定義
@@ -77,9 +77,10 @@ impl ClipboardWorkerHandle {
                         waker,
                     } => {
                         let result = run_guarded("コピー", &mut clipboard, |clipboard| {
-                            let trimmed = apply_trim(&image, &info);
+                            let (trimmed, icc_profile) =
+                                apply_trim_with_icc(&image, &info, icc_profile.as_deref());
                             get_clipboard(clipboard).and_then(|cb| {
-                                cb.set_image(to_clipboard_data(&trimmed, icc_profile.as_deref()))
+                                cb.set_image(to_clipboard_data(&trimmed, icc_profile))
                                     .map_err(|e| format!("コピーエラー: {e}"))
                             })
                         });

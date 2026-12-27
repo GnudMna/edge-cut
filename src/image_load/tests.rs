@@ -221,11 +221,11 @@ fn reserving_passes_decoded_bytes_by_color_type() {
 
     // RGBA8 は 1 ピクセル 4 バイト、RGBA16 は 8 バイト
     let (loaded, bytes) =
-        open_image_with_icc_reserving(&rgba8, |w, h, bytes| (w, h, bytes)).expect("open rgba8");
+        open_image_with_icc_reserving(&rgba8, |w, h, bytes, _| (w, h, bytes)).expect("open rgba8");
     assert_eq!(bytes, (10, 6, 10 * 6 * 4));
     assert_eq!((loaded.image.width(), loaded.image.height()), (10, 6));
-    let (_, bytes) =
-        open_image_with_icc_reserving(&rgba16, |w, h, bytes| (w, h, bytes)).expect("open rgba16");
+    let (_, bytes) = open_image_with_icc_reserving(&rgba16, |w, h, bytes, _| (w, h, bytes))
+        .expect("open rgba16");
     assert_eq!(bytes, (10, 6, 10 * 6 * 8));
 }
 
@@ -235,7 +235,7 @@ fn reserving_rejects_missing_file_without_calling_reserve() {
     let dir = tempfile::tempdir().unwrap();
     let mut called = false;
     let err =
-        open_image_with_icc_reserving(&dir.path().join("missing.png"), |_, _, _| called = true)
+        open_image_with_icc_reserving(&dir.path().join("missing.png"), |_, _, _, _| called = true)
             .unwrap_err();
     assert!(matches!(err, LoadError::Io(_)));
     assert!(!called);

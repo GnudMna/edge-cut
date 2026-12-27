@@ -2,8 +2,9 @@
 
 use image::{DynamicImage, RgbaImage};
 
-use crate::color::convert_to_srgb;
+use crate::color::{convert_to_srgb, is_gray_profile};
 use crate::consts::PREVIEW_MAX_DIMENSION;
+use crate::trim::is_gray_color;
 
 // ======================================================================
 // 画像変換
@@ -36,6 +37,8 @@ pub(super) fn to_preview_image(img: &DynamicImage, icc_profile: Option<&[u8]>) -
 
 /// 余白の塗り色を画像本体と同じ ICC 変換でプレビュー用の sRGB へ変換する
 ///
+/// GRAY のプロファイルに対する有彩色は sRGB の指定とみなし、保存結果と同じく変換しない
+///
 /// # Arguments
 /// * `fill` - 変換前の RGBA 塗り色
 /// * `icc_profile` - 元画像の ICC プロファイル。`None` や変換できないプロファイルは変換しない
@@ -46,6 +49,9 @@ pub(super) fn to_preview_fill(fill: [u8; 4], icc_profile: Option<&[u8]>) -> [u8;
     let Some(icc) = icc_profile else {
         return fill;
     };
+    if is_gray_profile(icc) && !is_gray_color(fill) {
+        return fill;
+    }
     let mut px = RgbaImage::from_pixel(1, 1, image::Rgba(fill));
     convert_to_srgb(&mut px, icc);
     px.get_pixel(0, 0).0
@@ -124,6 +130,9 @@ mod tests {
         assert_eq!(to_preview_fill(fill, Some(&icc)), body);
         // プロファイルが無い場合は変換しない
         assert_eq!(to_preview_fill(fill, None), fill);
+        // GRAY プロファイルでは有彩色を変換しない
+        let gray = ColorProfile::new_gray_with_gamma(1.0).encode().unwrap();
+        assert_eq!(to_preview_fill(fill, Some(&gray)), fill);
     }
 
     /// リニアな GRAY プロファイルを指定すると sRGB へ変換され、明るくなること

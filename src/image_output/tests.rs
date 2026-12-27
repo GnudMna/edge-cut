@@ -519,30 +519,42 @@ fn save_image_keeps_gray_bmp_after_srgb_conversion() {
     assert!(value > 128 + 40, "value = {value}");
 }
 
-/// 色空間が合わないプロファイルでは BMP / GIF の画素を変換しないこと
+/// グレースケール画像の RGB プロファイルでは BMP / GIF の画素を変換しないこと
 #[test]
-fn save_image_keeps_pixels_for_mismatched_icc_in_bmp_and_gif() {
+fn save_image_keeps_pixels_for_rgb_icc_on_grayscale_in_bmp_and_gif() {
     let dir = tempfile::tempdir().expect("一時ディレクトリ");
-    let gray_icc = moxcms::ColorProfile::new_gray_with_gamma(1.0)
-        .encode()
-        .expect("プロファイル");
     let rgb_icc = moxcms::ColorProfile::new_display_p3()
         .encode()
         .expect("プロファイル");
-    let color = DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
-        8,
-        8,
-        image::Rgba([200, 100, 50, 255]),
-    ));
     let gray = DynamicImage::ImageLuma8(image::GrayImage::from_pixel(8, 8, image::Luma([128])));
 
-    for (img, icc) in [(&color, &gray_icc), (&gray, &rgb_icc)] {
-        for name in ["out.bmp", "out.gif"] {
-            let path = dir.path().join(name);
-            save_image(img, Some(icc), None, &path).expect("保存");
-            let loaded = open_image_with_icc(&path).expect("再読み込み");
-            assert_eq!(loaded.image.to_rgba8(), img.to_rgba8(), "{name}");
-        }
+    for name in ["out.bmp", "out.gif"] {
+        let path = dir.path().join(name);
+        save_image(&gray, Some(&rgb_icc), None, &path).expect("保存");
+        let loaded = open_image_with_icc(&path).expect("再読み込み");
+        assert_eq!(loaded.image.to_rgba8(), gray.to_rgba8(), "{name}");
+    }
+}
+
+/// GRAY プロファイルを持つカラー画像は、保存し直しても sRGB へ変換した色になること
+///
+/// ロスレス WebP のグレースケール画像は、読み込むと GRAY プロファイルを持つカラー画像になる
+#[test]
+fn save_image_converts_gray_icc_on_color_image() {
+    let dir = tempfile::tempdir().expect("一時ディレクトリ");
+    let icc = moxcms::ColorProfile::new_gray_with_gamma(1.0)
+        .encode()
+        .expect("プロファイル");
+    let img = DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([128; 3])));
+
+    for name in ["out.png", "out.bmp", "out.jpg", "out.tif", "out.webp"] {
+        let path = dir.path().join(name);
+        save_image(&img, Some(&icc), None, &path).expect("保存");
+        let loaded = open_image_with_icc(&path).expect("再読み込み");
+        assert_eq!(loaded.icc_profile, None, "{name}");
+        // リニア 0.5 は sRGB で約 188 になる
+        let value = loaded.image.to_rgb8().get_pixel(0, 0).0[0];
+        assert!(value > 128 + 40, "{name}: value = {value}");
     }
 }
 

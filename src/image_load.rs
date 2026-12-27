@@ -12,7 +12,7 @@ use image::codecs::png::PngDecoder;
 use image::codecs::webp::WebPDecoder;
 use image::error::LimitErrorKind;
 use image::metadata::Orientation;
-use image::{DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
+use image::{ColorType, DynamicImage, ImageDecoder, ImageError, ImageFormat, ImageReader, Limits};
 use tiff::tags::{Tag, Type};
 
 use crate::consts::{
@@ -226,19 +226,19 @@ pub fn open_image(path: &Path) -> Result<DynamicImage, LoadError> {
 /// # Errors
 /// ファイルサイズ・寸法が上限を超える、または読み込み・デコードに失敗した場合
 pub fn open_image_with_icc(path: &Path) -> Result<LoadedImage, LoadError> {
-    open_image_with_icc_reserving(path, |_, _, _| ()).map(|(loaded, ())| loaded)
+    open_image_with_icc_reserving(path, |_, _, _, _| ()).map(|(loaded, ())| loaded)
 }
 
 /// `open_image_with_icc` と同じ読み込みを、デコード前の確保処理つきで行う
 ///
-/// ヘッダの検証後、デコード前の幅・高さとデコード先バッファのバイト数を `reserve` へ渡してからデコードする
+/// ヘッダの検証後、デコード前の幅・高さ、デコード先バッファのバイト数、色形式を `reserve` へ渡してからデコードする
 /// 並列処理でメモリ使用量を見積もって確保するために使う
 /// ファイルは 1 回だけ開き、検証・デコード・フレーム数の判定で同じハンドルを使い回す
 ///
 /// # Arguments
 /// * `path` - 読み込む画像ファイルのパス
-/// * `reserve` - 向きの補正前の幅・高さ (px) と、デコード先バッファのバイト数
-///   (`ImageDecoder::total_bytes`) を受け取る処理
+/// * `reserve` - 向きの補正前の幅・高さ (px)、デコード先バッファのバイト数
+///   (`ImageDecoder::total_bytes`)、デコード後の色形式を受け取る処理
 ///
 /// # Returns
 /// * `Result<(LoadedImage, G), LoadError>` - 読み込んだ画像と、`reserve` が返した値
@@ -248,7 +248,7 @@ pub fn open_image_with_icc(path: &Path) -> Result<LoadedImage, LoadError> {
 /// いずれも `reserve` を呼ぶ前に検出できるものは `reserve` を呼ばずに返す
 pub(crate) fn open_image_with_icc_reserving<G>(
     path: &Path,
-    reserve: impl FnOnce(u32, u32, u64) -> G,
+    reserve: impl FnOnce(u32, u32, u64, ColorType) -> G,
 ) -> Result<(LoadedImage, G), LoadError> {
     let mut file = fs::File::open(path)?;
     check_file_size(file.metadata()?.len())?;
@@ -265,7 +265,7 @@ pub(crate) fn open_image_with_icc_reserving<G>(
     // 寸法は検証済みのため、16bit・浮動小数点画像でもデコード先バッファが収まるよう上限を広げる
     // その上で `ImageReader::decode()` と同様にデコード先バッファ分を上限から差し引く
     let total_bytes = decoder.total_bytes();
-    let reserved = reserve(width, height, total_bytes);
+    let reserved = reserve(width, height, total_bytes, decoder.color_type());
     limits.max_alloc = Some(decode_alloc_budget(total_bytes));
     limits.reserve(total_bytes)?;
     decoder.set_limits(limits)?;

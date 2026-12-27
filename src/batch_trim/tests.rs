@@ -3,8 +3,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use image::ColorType;
+
 use super::runner::{
-    SavedFile, estimate_peak_bytes, max_output_bytes, run_batch_trim_with_workers, run_batch_with,
+    SavedFile, estimate_peak_bytes, max_output_bytes, output_color_bytes,
+    run_batch_trim_with_workers, run_batch_with,
 };
 use super::*;
 use crate::consts::{MAX_IMAGE_HEIGHT, MAX_IMAGE_PIXELS, MAX_IMAGE_WIDTH, PADDING_MAX};
@@ -98,6 +101,34 @@ fn max_output_bytes_covers_aspect_expand() {
 fn max_output_bytes_is_capped_by_image_limits() {
     let bytes = max_output_bytes(MAX_IMAGE_WIDTH, MAX_IMAGE_HEIGHT, 1, None);
     assert!(bytes <= MAX_IMAGE_PIXELS);
+}
+
+/// 背景色の指定で色形式が広がる場合だけ、出力の見積もりが増えること
+#[test]
+fn output_color_bytes_grows_only_when_color_type_widens() {
+    let red = Some([255, 0, 0, 255]);
+    let clear = Some([0, 0, 0, 0]);
+    let white = Some([255, 255, 255, 255]);
+    let cases = [
+        // 色形式が変わらない指定
+        (ColorType::Rgb8, None, 3),
+        (ColorType::Rgb8, red, 3),
+        (ColorType::Rgba8, clear, 4),
+        (ColorType::L8, white, 1),
+        // 透過ありやカラーへ広がる指定
+        (ColorType::Rgb8, clear, 4),
+        (ColorType::L8, clear, 2),
+        (ColorType::L8, red, 3),
+        (ColorType::La8, red, 4),
+        (ColorType::L16, red, 6),
+    ];
+    for (color, fill, bytes_per_pixel) in cases {
+        assert_eq!(
+            output_color_bytes(10, 5, color, fill),
+            10 * 5 * bytes_per_pixel,
+            "{color:?} {fill:?}"
+        );
+    }
 }
 
 /// 見積もりの計算がオーバーフローせず飽和すること

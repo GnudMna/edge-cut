@@ -8,7 +8,7 @@ use crate::app::state::{App, AutoSaveKey, DialogResult, IoMsg, SaveKind, SaveReq
 use crate::consts::is_supported_image_extension;
 use crate::image_output::{self, OutputFormat, SaveOptions};
 use crate::panic_message::catch_panic;
-use crate::trim::apply_trim;
+use crate::trim::apply_trim_with_icc;
 
 // ======================================================================
 // 保存
@@ -79,15 +79,13 @@ impl App {
         }
         let options = self.save_options();
         self.spawn_save(SaveKind::Manual, move || {
-            let img = apply_trim(&request.original, &request.info);
-            image_output::save_image_with(
-                &img,
+            let (img, icc_profile) = apply_trim_with_icc(
+                &request.original,
+                &request.info,
                 request.icc_profile.as_deref(),
-                request.dpi,
-                &path,
-                options,
-            )
-            .map_err(|e| e.to_string())?;
+            );
+            image_output::save_image_with(&img, icc_profile, request.dpi, &path, options)
+                .map_err(|e| e.to_string())?;
             Ok(path)
         });
     }
@@ -146,10 +144,10 @@ impl App {
         let options = self.save_options();
         self.spawn_save(SaveKind::Auto(key), move || {
             fs::create_dir_all(&dir).map_err(|e| format!("自動保存フォルダの作成に失敗: {e}"))?;
-            let img = apply_trim(&original, &info);
+            let (img, icc_profile) = apply_trim_with_icc(&original, &info, icc_profile.as_deref());
             let (path, _) = image_output::save_image_unique_with(
                 &img,
-                icc_profile.as_deref(),
+                icc_profile,
                 dpi,
                 &dir,
                 &stem,
