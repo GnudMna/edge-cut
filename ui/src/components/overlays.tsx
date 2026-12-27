@@ -4,7 +4,26 @@ import { type ReactNode, useEffect, useRef } from "react";
 
 import { Icon, type IconName } from "./Icon";
 
-/** 外側のクリックと Esc で閉じる */
+/**
+ * `isFront` が真のときだけ Esc を受け取り、ほかのリスナーへ渡さず `onClose` を呼ぶ
+ *
+ * 長押しのキーリピートは無視する (1 回の操作で下の重なりまで閉じないようにする)
+ *
+ * `stopPropagation` は同じ `window` に登録したリスナーを止めず、リスナーの呼び出し順も登録し直すたびに変わる。
+ * そのため、手前でない側は自分から無視し、手前の側は `stopImmediatePropagation` で後続を止める
+ * (閉じた直後に DOM から消えると、下のダイアログが最前面と判定されるため)
+ */
+function listenEscape(isFront: () => boolean, onClose: () => void): () => void {
+  const onKey = (e: KeyboardEvent) => {
+    if (e.key !== "Escape" || e.repeat || !isFront()) return;
+    e.stopImmediatePropagation();
+    onClose();
+  };
+  window.addEventListener("keydown", onKey, true);
+  return () => window.removeEventListener("keydown", onKey, true);
+}
+
+/** 外側のクリックと Esc で閉じる (Esc はダイアログが開いていれば受け取らない) */
 function useDismiss(open: boolean, onClose: () => void, ref: React.RefObject<HTMLElement | null>) {
   useEffect(() => {
     if (!open) return;
@@ -15,18 +34,12 @@ function useDismiss(open: boolean, onClose: () => void, ref: React.RefObject<HTM
       if (active instanceof HTMLElement && ref.current.contains(active)) active.blur();
       onClose();
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
+    const unlistenEscape = listenEscape(() => topDialog() === undefined, onClose);
     window.addEventListener("pointerdown", onPointer, true);
-    window.addEventListener("keydown", onKey, true);
     window.addEventListener("blur", onClose);
     return () => {
       window.removeEventListener("pointerdown", onPointer, true);
-      window.removeEventListener("keydown", onKey, true);
+      unlistenEscape();
       window.removeEventListener("blur", onClose);
     };
   }, [open, onClose, ref]);
@@ -170,14 +183,7 @@ export function Dialog({ title, icon, tone = "default", children, actions, onClo
   }, [focusKey]);
   useEffect(() => {
     if (!onClose) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return listenEscape(() => ref.current === topDialog(), onClose);
   }, [onClose]);
 
   return (

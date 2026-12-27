@@ -150,6 +150,69 @@ describe("Dialog", () => {
     expect(isInert(background)).toBe(false);
   });
 
+  describe("重なっているとき", () => {
+    function view(lower: () => void, upper: (() => void) | undefined) {
+      return (
+        <>
+          <Dialog title="下" onClose={lower} actions={null}>
+            本文
+          </Dialog>
+          <Dialog title="上" onClose={upper} actions={null}>
+            本文
+          </Dialog>
+        </>
+      );
+    }
+
+    // リスナーは登録順に呼ばれるため、上下どちらを後から登録し直しても結果が変わらないことを確かめる
+    it.each(["下", "上"])("Esc は最前面だけを閉じる (%sのリスナーが後)", (last) => {
+      const lower = vi.fn();
+      const upper = vi.fn();
+      const nextLower = vi.fn();
+      const nextUpper = vi.fn();
+      const { rerender } = render(view(lower, upper));
+      rerender(last === "下" ? view(nextLower, upper) : view(lower, nextUpper));
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(lower).not.toHaveBeenCalled();
+      expect(nextLower).not.toHaveBeenCalled();
+      expect(last === "下" ? upper : nextUpper).toHaveBeenCalledOnce();
+    });
+
+    it("Esc の長押し (キーリピート) では閉じない", () => {
+      const lower = vi.fn();
+      const upper = vi.fn();
+      render(view(lower, upper));
+      fireEvent.keyDown(document.body, { key: "Escape", repeat: true });
+      expect(lower).not.toHaveBeenCalled();
+      expect(upper).not.toHaveBeenCalled();
+    });
+
+    it("最前面が閉じられないときは、下も閉じない", () => {
+      const lower = vi.fn();
+      render(view(lower, undefined));
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(lower).not.toHaveBeenCalled();
+    });
+
+    it("ポップオーバーより手前のダイアログを先に閉じる", () => {
+      const closePopover = vi.fn();
+      const closeDialog = vi.fn();
+      render(
+        <>
+          <Popover open onClose={closePopover} anchor={<button type="button">基準</button>}>
+            中身
+          </Popover>
+          <Dialog title="確認" onClose={closeDialog} actions={null}>
+            本文
+          </Dialog>
+        </>,
+      );
+      fireEvent.keyDown(document.body, { key: "Escape" });
+      expect(closeDialog).toHaveBeenCalledOnce();
+      expect(closePopover).not.toHaveBeenCalled();
+    });
+  });
+
   it("onClose が無ければ閉じるボタンを出さない", () => {
     setup();
     expect(screen.queryByRole("button", { name: "閉じる" })).toBeNull();
