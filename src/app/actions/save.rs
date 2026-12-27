@@ -32,6 +32,13 @@ impl App {
             self.trim_worker.pending_output.save = true;
             return;
         }
+        self.open_save_dialog();
+    }
+
+    /// 現在のトリミング結果を対象に保存ダイアログを開く
+    ///
+    /// 更新の適用中かは確かめない。予約した保存は、予約後に適用が始まっても実行する
+    pub(super) fn open_save_dialog(&mut self) {
         let Some((original, info)) = self.current_trim_target() else {
             return;
         };
@@ -49,7 +56,7 @@ impl App {
             ext,
         };
         let confirm_dialog = self.io.message_template.clone();
-        self.spawn_dialog(move |dialog| {
+        let opened = self.spawn_dialog(move |dialog| {
             let mut dialog = dialog.set_file_name(file_name);
             // 元画像のフォルダが分かる場合はそこを初期位置にする
             if let Some(dir) = source_dir {
@@ -65,18 +72,19 @@ impl App {
             });
             DialogResult::SaveImage { request, path }
         });
+        if opened {
+            self.io.save_dialog_open = true;
+        }
     }
 
     /// 選択された保存先へトリミング後の画像をバックグラウンドで保存する
+    ///
+    /// 保存ダイアログを開いた後に更新の適用が始まっても保存する (終了は保存の完了を待つ)
     ///
     /// # Arguments
     /// * `request` - 保存対象
     /// * `path` - 拡張子の補完と上書き確認を済ませた保存先
     pub(super) fn start_manual_save(&mut self, request: SaveRequest, path: PathBuf) {
-        // ダイアログを開いたまま更新の適用が始まった場合もここで止める
-        if self.reject_file_work_while_updating() {
-            return;
-        }
         let options = self.save_options();
         self.spawn_save(SaveKind::Manual, move || {
             let (img, icc_profile) = apply_trim_with_icc(
@@ -671,6 +679,25 @@ mod tests {
 
         assert!(poll_trim_until_idle(&mut app));
         assert_eq!(app.trim_worker.pending_output, PendingOutput::default());
+        assert_eq!(app.status, "ファイルダイアログを表示中です");
+    }
+
+    /// 予約した保存は、完了前に更新の適用が始まっても保存ダイアログを開く段階へ進むこと
+    #[test]
+    fn pending_save_runs_while_exiting() {
+        let mut app = App {
+            image: trimmed_image_state(),
+            ..App::default()
+        };
+        // 実際のダイアログを開かないよう表示中にしておき、到達はステータスで確かめる
+        app.io.dialog_open = true;
+        app.prefs.tolerance = 1;
+        app.schedule_trim(false, false, false);
+        app.save_image();
+
+        app.update.phase = UpdateUiPhase::Exiting;
+
+        assert!(poll_trim_until_idle(&mut app));
         assert_eq!(app.status, "ファイルダイアログを表示中です");
     }
 

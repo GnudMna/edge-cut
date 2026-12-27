@@ -54,10 +54,15 @@ impl App {
 
     /// 一括トリミングまたは保存が実行中か
     ///
+    /// 手動保存を再計算の完了後に予約している間と、保存先を選んでいる間も、保存の途中とみなす
+    ///
     /// # Returns
-    /// * `bool` - ファイルを書き込むバックグラウンド処理が残っていれば `true`
+    /// * `bool` - ファイルを書き込む処理が残っていれば `true`
     pub(in crate::app) fn has_file_work(&self) -> bool {
-        self.batch.running || self.io.is_saving()
+        self.batch.running
+            || self.trim_worker.pending_output.save
+            || self.io.save_dialog_open
+            || self.io.is_saving()
     }
 
     /// 更新の適用中で、一括トリミングや保存を始められないか
@@ -239,7 +244,8 @@ mod tests {
     use std::sync::mpsc;
     use std::thread;
 
-    use crate::app::state::{App, UpdateUiPhase};
+    use crate::app::actions::test_helpers::{poll_io_until, trimmed_image_state};
+    use crate::app::state::{App, DialogResult, IoMsg, SaveRequest, UpdateUiPhase};
     use crate::update::AvailableUpdate;
 
     /// 結果の前に送信側が切断されると、更新処理を失敗として扱い再試行できること
@@ -351,6 +357,85 @@ mod tests {
         app.batch.running = false;
         app.poll_update();
         assert!(app.close_requested);
+    }
+
+    /// 保存ダイアログを開いたまま終了を依頼されたら、選んだ保存先へ保存してから閉じること
+    #[test]
+    fn poll_update_saves_from_open_dialog_before_exiting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("out.png");
+        let state = trimmed_image_state();
+        let request = SaveRequest {
+            original: state.original.clone().unwrap(),
+            info: state.info.unwrap(),
+            icc_profile: None,
+            dpi: None,
+            ext: "png".into(),
+        };
+        let mut app = App::default();
+        app.io.dialog_open = true;
+        app.io.save_dialog_open = true;
+        app.update.phase = UpdateUiPhase::Exiting;
+
+        // 保存先を選んでいる間は閉じない
+        app.poll_update();
+        assert!(!app.close_requested);
+
+        // 選ばれた保存先へ保存を始める
+        app.io
+            .tx
+            .send(IoMsg::DialogClosed(DialogResult::SaveImage {
+                request,
+                path: Some(path.clone()),
+            }))
+            .unwrap();
+        assert!(poll_io_until(&mut app, |a| !a.io.is_saving() && !a.io.save_dialog_open));
+        assert!(path.is_file());
+
+        // 保存が終われば閉じる
+        app.poll_update();
+        assert!(app.close_requested);
+    }
+
+    /// 保存ダイアログをキャンセルしたら、保存せずに閉じること
+    #[test]
+    fn poll_update_exits_after_save_dialog_canceled() {
+        let mut app = App::default();
+        app.io.dialog_open = true;
+        app.io.save_dialog_open = true;
+        app.update.phase = UpdateUiPhase::Exiting;
+        let state = trimmed_image_state();
+        let request = SaveRequest {
+            original: state.original.clone().unwrap(),
+            info: state.info.unwrap(),
+            icc_profile: None,
+            dpi: None,
+            ext: "png".into(),
+        };
+
+        app.io
+            .tx
+            .send(IoMsg::DialogClosed(DialogResult::SaveImage {
+                request,
+                path: None,
+            }))
+            .unwrap();
+        app.poll_io();
+        app.poll_update();
+
+        assert!(app.close_requested);
+    }
+
+    /// 再計算の完了後に予約した保存があれば、終了を依頼されても閉じないこと
+    #[test]
+    fn poll_update_waits_for_pending_save_while_exiting() {
+        let mut app = App::default();
+        app.trim_worker.pending_output.save = true;
+        app.update.phase = UpdateUiPhase::Exiting;
+
+        app.poll_update();
+
+        assert!(!app.close_requested);
     }
 
     /// 終了を依頼する前に更新プログラムが閉じたら、更新ありの状態へ戻ること

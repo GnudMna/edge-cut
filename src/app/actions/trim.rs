@@ -117,7 +117,7 @@ impl App {
                 self.copy_trimmed_to_clipboard();
             }
             if pending.save {
-                self.save_image();
+                self.open_save_dialog();
             }
         }
     }

@@ -151,6 +151,8 @@ pub(in crate::app) struct IoState {
     pub auto_save_status: Option<(String, String)>,
     /// ファイルダイアログを表示中かどうか。同時に 1 つだけ開く
     pub dialog_open: bool,
+    /// 表示中のダイアログが手動保存の保存先の選択かどうか。更新による終了は閉じられるまで待つ
+    pub save_dialog_open: bool,
     /// ファイルダイアログの雛形。親ウィンドウを設定しておき、各ダイアログはこれを複製して使う
     ///
     /// 親を指定するとダイアログがモーダルになり、メインウィンドウの裏に隠れない
@@ -198,6 +200,7 @@ impl Default for IoState {
             last_auto_save: None,
             auto_save_status: None,
             dialog_open: false,
+            save_dialog_open: false,
             dialog_template: rfd::FileDialog::new(),
             message_template: rfd::MessageDialog::new(),
             shutdown_deadline: super::SharedDeadline::default(),
