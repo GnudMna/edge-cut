@@ -363,6 +363,52 @@ fn open_image_does_not_flag_single_frame_files() {
     }
 }
 
+/// ICC プロファイルを埋め込んだ `side` px 四方の RGB TIFF を書き出す
+fn write_tiff_with_icc(path: &Path, side: u32, icc: &[u8]) {
+    let mut encoder = tiff::encoder::TiffEncoder::new(fs::File::create(path).expect("create tiff"))
+        .expect("tiff encoder");
+    let mut image = encoder
+        .new_image::<tiff::encoder::colortype::RGB8>(side, side)
+        .expect("new image");
+    image
+        .encoder()
+        .write_tag(tiff::tags::Tag::IccProfile, icc)
+        .expect("write icc");
+    let pixels = vec![255; (side * side * 3) as usize];
+    image.write_data(&pixels).expect("write data");
+}
+
+/// 画像のバイト数より大きい ICC プロファイルを持つ TIFF でもプロファイルを保持すること
+///
+/// `image` のデコーダはタグ値の読み込み上限が画像サイズに連動するため、小さい画像で検証する
+#[test]
+fn open_image_keeps_tiff_icc_larger_than_image() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    // 値がエントリ内に収まる長さと、ファイル内の別の位置に置かれる長さの両方を確かめる
+    for (side, len) in [(1, 4), (1, 3 * 1024), (180, 4 * 1024), (16, 512 * 1024)] {
+        let path = dir.path().join(format!("{side}-{len}.tif"));
+        let icc: Vec<u8> = (0..=u8::MAX).cycle().take(len).collect();
+        write_tiff_with_icc(&path, side, &icc);
+        let loaded = open_image_with_icc(&path).expect("open tiff");
+        assert_eq!(loaded.icc_profile, Some(icc), "{side} px / {len} byte");
+    }
+}
+
+/// 上限を超える ICC プロファイルを持つ TIFF は埋め込みなしとして読み込むこと
+#[test]
+fn open_image_ignores_oversized_tiff_icc() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("huge-icc.tif");
+    let len = usize::try_from(MAX_ICC_PROFILE_BYTES).expect("usize") + 1;
+    write_tiff_with_icc(&path, 1, &vec![1; len]);
+    assert!(
+        open_image_with_icc(&path)
+            .expect("open tiff")
+            .icc_profile
+            .is_none()
+    );
+}
+
 // ======================================================================
 // decode_alloc_budget
 // ======================================================================

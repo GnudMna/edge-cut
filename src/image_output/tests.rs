@@ -341,9 +341,7 @@ fn save_image_embeds_icc_profile() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     let icc = fake_icc(*b"RGB ");
-    // `image` の TIFF デコーダはタグ値の読み込み上限を画像バッファサイズに合わせるため、
-    // 極小画像だと ICC タグを読めない。実用的な大きさの画像で検証する
-    let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(64, 64, Rgba([255, 0, 0, 255])));
+    let img = DynamicImage::ImageRgba8(RgbaImage::from_pixel(2, 2, Rgba([255, 0, 0, 255])));
     for ext in ["png", "jpg", "tif", "webp"] {
         let path = dir.join(format!("out.{ext}"));
         save_image(&img, Some(&icc), None, &path).expect("保存");
