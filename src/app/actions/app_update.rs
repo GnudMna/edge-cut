@@ -291,6 +291,7 @@ mod tests {
         app.io.save_handles.push(thread::spawn(move || {
             let _ = release_rx.recv();
         }));
+        app.io.pending_saves = 1;
 
         app.start_update_apply();
 

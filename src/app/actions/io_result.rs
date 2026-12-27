@@ -95,29 +95,32 @@ impl App {
                         Err(msg) => self.status = format!("{msg}{note}"),
                     }
                 }
-                IoMsg::Saved { kind, result } => match (kind, result) {
-                    (SaveKind::Manual, Ok(path)) => {
-                        self.status = format!("保存完了: {}", path.display());
-                    }
-                    (SaveKind::Auto(_), Ok(path)) => {
-                        // 既存メッセージを上書きせず末尾に追記する。前回の追記が残っていれば置き換える
-                        let base = match self.io.auto_save_status.take() {
-                            Some((base, shown)) if shown == self.status => base,
-                            _ => mem::take(&mut self.status),
-                        };
-                        self.status = format!("{base}  (自動保存: {})", path.display());
-                        self.io.auto_save_status = Some((base, self.status.clone()));
-                    }
-                    (SaveKind::Auto(key), Err(msg)) => {
-                        // 失敗した内容は保存し直せるように記録を消す
-                        // 後続の保存が別の内容で始まっている場合は、その記録を残す
-                        if self.io.last_auto_save.as_ref() == Some(&key) {
-                            self.io.last_auto_save = None;
+                IoMsg::Saved { kind, result } => {
+                    self.io.pending_saves = self.io.pending_saves.saturating_sub(1);
+                    match (kind, result) {
+                        (SaveKind::Manual, Ok(path)) => {
+                            self.status = format!("保存完了: {}", path.display());
                         }
-                        self.status = msg;
+                        (SaveKind::Auto(_), Ok(path)) => {
+                            // 既存メッセージを上書きせず末尾に追記する。前回の追記が残っていれば置き換える
+                            let base = match self.io.auto_save_status.take() {
+                                Some((base, shown)) if shown == self.status => base,
+                                _ => mem::take(&mut self.status),
+                            };
+                            self.status = format!("{base}  (自動保存: {})", path.display());
+                            self.io.auto_save_status = Some((base, self.status.clone()));
+                        }
+                        (SaveKind::Auto(key), Err(msg)) => {
+                            // 失敗した内容は保存し直せるように記録を消す
+                            // 後続の保存が別の内容で始まっている場合は、その記録を残す
+                            if self.io.last_auto_save.as_ref() == Some(&key) {
+                                self.io.last_auto_save = None;
+                            }
+                            self.status = msg;
+                        }
+                        (SaveKind::Manual, Err(msg)) => self.status = msg,
                     }
-                    (SaveKind::Manual, Err(msg)) => self.status = msg,
-                },
+                }
                 IoMsg::Copied { result } => match result {
                     Ok(()) => self.status = "クリップボードへコピーしました".into(),
                     Err(msg) => self.status = msg,

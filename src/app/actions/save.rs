@@ -211,6 +211,7 @@ impl App {
             waker.wake();
         });
         self.io.save_handles.push(handle);
+        self.io.pending_saves += 1;
     }
 }
 
@@ -306,7 +307,7 @@ fn save_dialog_formats(first: Option<OutputFormat>) -> Vec<OutputFormat> {
 mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
+    use std::sync::{Arc, Mutex, mpsc};
 
     use image::{DynamicImage, RgbImage};
 
@@ -315,8 +316,42 @@ mod tests {
         make_test_image, poll_io_until, poll_trim_until_idle, trimmed_image_state,
     };
     use crate::app::state::{App, ImageState, PendingOutput, SaveKind, Settings, UpdateUiPhase};
+    use crate::app::waker::Waker;
     use crate::image_output::OutputFormat;
     use crate::trim::TrimInfo;
+
+    // ======================================================================
+    // 保存中の状態
+    // ======================================================================
+    /// 完了通知を受信した時点で、保存スレッドの終了前でも保存中を解除すること
+    #[test]
+    fn saving_ends_on_completion_before_thread_exits() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App {
+            prefs: Settings {
+                auto_save: true,
+                auto_save_dir: tmp.path().to_path_buf(),
+                ..Settings::default()
+            },
+            image: trimmed_image_state(),
+            ..App::default()
+        };
+        // 完了通知の後、解放されるまで保存スレッドを終了させない
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let release_rx = Mutex::new(release_rx);
+        app.waker = Waker::new(move || {
+            let _ = release_rx.lock().map(|rx| rx.recv());
+        });
+
+        app.auto_save_if_enabled();
+        assert!(app.io.is_saving());
+
+        assert!(poll_io_until(&mut app, |a| a.status.contains("自動保存")));
+        assert!(!app.io.is_saving());
+
+        // App の破棄で保存スレッドの完了を待つため、先に解放する
+        drop(release_tx);
+    }
 
     // ======================================================================
     // auto_save_if_enabled()

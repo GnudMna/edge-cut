@@ -137,7 +137,9 @@ pub(in crate::app) struct IoState {
     pub load_request_id: u64,
     /// ファイルを読み込み中か (最新の読み込み要求の結果を待っている間)
     pub loading: bool,
-    /// 実行中の保存スレッド
+    /// 完了通知をまだ受信していない保存の件数
+    pub pending_saves: usize,
+    /// 終了していない可能性のある保存スレッド (終了時に完了を待つ)
     pub save_handles: Vec<JoinHandle<()>>,
     /// ドロップ要求 ID。新しいドロップ・読み込み・貼り付け・クリアで更新し、古い展開結果を無視する
     pub drop_request_id: u64,
@@ -195,6 +197,7 @@ impl Default for IoState {
             load_request_id: 0,
             loading: false,
             drop_request_id: 0,
+            pending_saves: 0,
             save_handles: Vec::new(),
             load_note: None,
             last_auto_save: None,
@@ -218,8 +221,10 @@ impl IoState {
     }
 
     /// 保存が進行中かどうか
+    ///
+    /// スレッドは完了通知の送信後に終了するため、終了の有無ではなく通知の受信で判定する
     pub(in crate::app) fn is_saving(&self) -> bool {
-        !self.save_handles.is_empty()
+        self.pending_saves > 0
     }
 }
 
