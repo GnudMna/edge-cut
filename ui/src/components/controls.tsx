@@ -104,6 +104,8 @@ export function NumberField({ value, min, max, onCommit, disabled, label, unit, 
         }}
         onChange={(e) => setText(e.currentTarget.value)}
         onKeyDown={(e) => {
+          // 日本語入力の変換中のキー (確定・取り消し・候補選択) は IME に任せる
+          if (e.nativeEvent.isComposing) return;
           if (e.key === "Enter") {
             // 確定は onBlur に任せる (ここでも確定すると onCommit が 2 回呼ばれる)
             e.currentTarget.blur();

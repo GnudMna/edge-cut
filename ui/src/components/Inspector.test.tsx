@@ -67,6 +67,24 @@ describe("Inspector", () => {
     expect(commands()).toEqual([{ type: "setBackground", rgba: [17, 17, 17, 255] }]);
   });
 
+  it("16 進数の色は、日本語入力の変換が確定してから反映する", () => {
+    openColorEditor();
+    const hex = screen.getByRole<HTMLInputElement>("textbox", { name: "16 進数の色" });
+    fireEvent.compositionStart(hex);
+    fireEvent.input(hex, { target: { value: "＃１１１１１１" }, isComposing: true });
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(hex.value).toBe("＃１１１１１１");
+    expect(commands()).toEqual([]);
+    fireEvent.compositionEnd(hex);
+    act(() => {
+      vi.advanceTimersByTime(150);
+    });
+    expect(hex.value).toBe("#111111");
+    expect(commands()).toEqual([{ type: "setBackground", rgba: [17, 17, 17, 255] }]);
+  });
+
   it("背景色の数値を入力したまま外側をクリックしても確定して送る", () => {
     openColorEditor();
     const red = screen.getByRole("textbox", { name: "R" });

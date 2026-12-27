@@ -18,6 +18,12 @@ describe("commitNumber", () => {
     expect(commitNumber("-5", 0, 0, 100)).toBe(0);
   });
 
+  it("全角の数字と記号は半角として解釈すること", () => {
+    expect(commitNumber("１０", 0, 0, 100)).toBe(10);
+    expect(commitNumber("　５０　", 0, 0, 100)).toBe(50);
+    expect(commitNumber("－５", 42, 0, 100)).toBe(0);
+  });
+
   it("解釈できない文字列は現在の値を返すこと", () => {
     expect(commitNumber("", 42, 0, 100)).toBe(42);
     expect(commitNumber("abc", 42, 0, 100)).toBe(42);

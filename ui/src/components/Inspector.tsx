@@ -320,6 +320,11 @@ function ColorEditor({ color }: { color: Rgba }) {
   };
   useEffect(() => flush, [flush]);
 
+  const applyHex = (text: string) => {
+    const c = parseHex(text, draft[3]);
+    if (c) update(c);
+  };
+
   return (
     // 入力欄の確定直後の保存に間に合うよう、フォーカスが外れたら待たずに送る
     <div className="color-editor" onBlur={flush}>
@@ -340,9 +345,10 @@ function ColorEditor({ color }: { color: Rgba }) {
           aria-label="16 進数の色"
           onChange={(e) => {
             setHex(e.currentTarget.value);
-            const c = parseHex(e.currentTarget.value, draft[3]);
-            if (c) update(c);
+            // 日本語入力の変換中に反映すると、入力欄が書き換わって変換が崩れるため、確定を待つ
+            if (!(e.nativeEvent as InputEvent).isComposing) applyHex(e.currentTarget.value);
           }}
+          onCompositionEnd={(e) => applyHex(e.currentTarget.value)}
         />
       </label>
       <div className="rgba-fields">

@@ -48,6 +48,10 @@ describe("hex", () => {
     expect(parseHex("ff001080", 255)).toEqual([255, 0, 16, 128]);
   });
 
+  it("全角は半角として解釈すること", () => {
+    expect(parseHex("＃ＦＦ００１０", 200)).toEqual([255, 0, 16, 200]);
+  });
+
   it("解釈できない文字列は null を返すこと", () => {
     expect(parseHex("#ggg", 255)).toBeNull();
     expect(parseHex("#12345", 255)).toBeNull();

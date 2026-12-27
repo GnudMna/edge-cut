@@ -68,6 +68,25 @@ describe("NumberField", () => {
     expect(f.input.value).toBe("100");
   });
 
+  it("全角数字は半角に直して確定する", () => {
+    const f = setup();
+    f.focus();
+    f.type("４２");
+    f.press("Enter");
+    expect(f.onCommit.mock.calls).toEqual([[42]]);
+    expect(f.input.value).toBe("42");
+  });
+
+  it.each(["Enter", "Escape", "ArrowUp", "ArrowDown"])("日本語入力の変換中の %s は無視する", (key) => {
+    const f = setup();
+    f.focus();
+    f.type("４２");
+    fireEvent.keyDown(f.input, { key, isComposing: true });
+    expect(f.onCommit).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(f.input);
+    expect(f.input.value).toBe("４２");
+  });
+
   it("数値でない入力は確定せず元の値に戻す", () => {
     const f = setup();
     f.focus();

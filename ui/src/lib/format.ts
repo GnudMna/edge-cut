@@ -59,9 +59,9 @@ export function rgbHex([r, g, b]: Rgba): string {
   return `#${[r, g, b].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }
 
-/** `#rrggbb` または `#rrggbbaa` を RGBA にする。解釈できなければ `null` */
+/** `#rrggbb` または `#rrggbbaa` を RGBA にする (全角は半角として扱う)。解釈できなければ `null` */
 export function parseHex(text: string, alpha: number): Rgba | null {
-  const m = /^#?([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(text.trim());
+  const m = /^#?([0-9a-f]{6})([0-9a-f]{2})?$/i.exec(text.normalize("NFKC").trim());
   if (!m || m[1] === undefined) return null;
   const v = Number.parseInt(m[1], 16);
   const a = m[2] === undefined ? alpha : Number.parseInt(m[2], 16);

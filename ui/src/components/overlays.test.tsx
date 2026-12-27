@@ -27,6 +27,12 @@ describe("Popover", () => {
     expect(onClose).toHaveBeenCalledTimes(2);
   });
 
+  it("日本語入力の変換中の Esc では閉じない", () => {
+    const onClose = setup();
+    fireEvent.keyDown(document.body, { key: "Escape", isComposing: true });
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it("内側のクリックでは閉じない", () => {
     const onClose = setup();
     fireEvent.pointerDown(screen.getByText("中身"));

@@ -7,7 +7,8 @@ import { Icon, type IconName } from "./Icon";
 /**
  * `isFront` が真のときだけ Esc を受け取り、ほかのリスナーへ渡さず `onClose` を呼ぶ
  *
- * 長押しのキーリピートは無視する (1 回の操作で下の重なりまで閉じないようにする)
+ * 長押しのキーリピートは無視する (1 回の操作で下の重なりまで閉じないようにする)。
+ * 日本語入力の変換中の Esc は変換の取り消しなので、IME に任せる
  *
  * `stopPropagation` は同じ `window` に登録したリスナーを止めず、リスナーの呼び出し順も登録し直すたびに変わる。
  * そのため、手前でない側は自分から無視し、手前の側は `stopImmediatePropagation` で後続を止める
@@ -15,7 +16,7 @@ import { Icon, type IconName } from "./Icon";
  */
 function listenEscape(isFront: () => boolean, onClose: () => void): () => void {
   const onKey = (e: KeyboardEvent) => {
-    if (e.key !== "Escape" || e.repeat || !isFront()) return;
+    if (e.key !== "Escape" || e.repeat || e.isComposing || !isFront()) return;
     e.stopImmediatePropagation();
     onClose();
   };
