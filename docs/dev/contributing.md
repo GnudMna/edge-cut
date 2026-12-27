@@ -7,7 +7,7 @@
 ### ブランチ
 
 - 作業ブランチは最新の `origin/develop` から切り、Pull Request の向き先も `develop` にする。`main` へはリリースのときだけ、`release/v{version}` から取り込む ([ブランチの流れ](#ブランチの流れ))
-- upstream は `develop` (`main`) にしない
+- upstream は `develop` (`main`) にしない。`origin/develop` を起点にブランチを作ると、既定では upstream が `origin/develop` になるため、`--no-track` を付ける
 - 1 ブランチ 1 目的にする。無関係な修正は別ブランチに分ける
 - ブランチ名は `<prefix>/<kebab-case>`。後半は内容が分かる英小文字・数字・ハイフンで書く (例: `fix/update-signature-check`, `refactor/split-large-files`)
 - prefix は次から選ぶ。新機能と既存機能の変更はどちらも `feature` を使う (`feat` / `update` は使わない)
@@ -56,7 +56,7 @@ develop
 git fetch origin develop
 
 # 新しくブランチを切る (develop を checkout しない)
-git switch -c <prefix>/<kebab-case> origin/develop
+git switch --no-track -c <prefix>/<kebab-case> origin/develop
 
 # 自動命名のブランチを使う (origin/develop より進んでいないことを確認する)
 git branch -m <prefix>/<kebab-case>
@@ -70,8 +70,31 @@ git branch -m <prefix>/<kebab-case>
 - コミットメッセージは `<Type>: <日本語の要約>`。Type は上表の `Feat` / `Update` / `Fix` / `Refactor` / `Perf` / `Test` / `Docs` / `Chore` / `Security` (リリースは `Release: v{version}`)
 - 要約は体言止めで、不具合は症状と修正を書く (例: `Fix: 更新確認で署名の検証に失敗する問題を修正`)。句点は付けない
 - 1 コミット 1 目的にする。コードを変えたら、対応するテストとドキュメントを同じコミットに含める
-- 利用者に影響する変更は [CHANGELOG.md](../../CHANGELOG.md) の `Unreleased` に同じコミットで追記する。書き方は CHANGELOG.md 冒頭の規約に従う (1 項目 1 文・体言止め・症状と変更後の挙動を書く。テスト・リファクタリング・ドキュメント整理など利用者に見えない変更は書かない)
+- 利用者に影響する変更は [CHANGELOG.md](../../CHANGELOG.md) の `Unreleased` に同じコミットで追記する ([CHANGELOG の書き方](#changelog-の書き方))
 - [Git フック](testing.md#git-フック) を有効にしておく。`--no-verify` や `EDGE_CUT_SKIP_HOOK` でのスキップは、原因が分かっていて Pull Request に理由を書けるときだけにする
+
+### CHANGELOG の書き方
+
+[CHANGELOG.md](../../CHANGELOG.md) は利用者が読む文書で、配布物にも同梱する。書き方の規約は CHANGELOG.md には書かず、ここに置く。形式は [Keep a Changelog](https://keepachangelog.com/ja/1.1.0/)、バージョン番号は [Semantic Versioning](https://semver.org/lang/ja/) に従う。
+
+各リリースは次の節で、この順に分類する。該当が無い節は省略する。
+
+| 節 | 内容 |
+| :--- | :--- |
+| **Breaking changes** | 互換性のない操作・動作の変更と移行方法 |
+| **Added** | 新機能 |
+| **Changed** | 既存機能の変更 |
+| **Fixed** | 不具合修正 |
+| **Security** | 脆弱性・防御の強化 |
+| **Removed** | 削除した機能 |
+
+- 利用者に影響する変更だけを書く。テスト・リファクタリング・開発用スクリプト・ドキュメント整理・依存更新など、利用者から見えない変更は書かない (セキュリティ修正の依存更新は除く)
+- ライブラリクレート `edge_cut` は利用者向けに提供していないため、公開 API の変更 (構造体のフィールド追加など) は書かない
+- 1 項目 1 文で、100 字程度までにする。補足は入れ子の箇条書きにする
+- 文末は「〜した」とせず、「〜を追加」「〜を修正」のように体言止めにする (動詞は「〜する」の形)
+- 利用者から見た症状と、変更後の挙動を書く。原因や内部実装の説明は書かない
+- 識別子・キー名・ファイル名の列挙は避け、必要なものだけ書く
+- `release.ps1` が `Unreleased` 節を読むため、`## Unreleased` とその下の `###` 見出しの構造を崩さない。既存のバージョン節は編集しない
 
 ### Pull Request
 
@@ -85,7 +108,7 @@ git branch -m <prefix>/<kebab-case>
 | 概要 | 何を変えたか。不具合修正なら症状と原因 |
 | 変更内容 | 具体的な変えた内容 |
 | 動作確認 | 実行した品質チェックと手動確認の内容 |
-| 備考 | 備考 |
+| 備考 | 見送ったこと・未確認の点・レビューで見てほしい点など (無ければ空でよい) |
 
 - 本文がそのままコミットの本文になるため、Squash 後も履歴として読める内容にする
 
@@ -115,8 +138,8 @@ Claude Code 向けには、品質チェック (`/check`) と CHANGELOG 追記 (`
 | `docs/user/how-it-works.md` | 利用者 | 背景色の検出・余白の判定・トリミングの仕組み |
 | `docs/user/formats.md` | 利用者 | 対応形式・保存時の変換・ICC / EXIF の扱い・読み込み上限 |
 | `docs/user/troubleshooting.md` | 利用者 | 症状別の確認事項 |
-| `docs/dev/` | 開発者 | 環境構築・テスト・アーキテクチャ・リリース・開発規約 |
-| `CHANGELOG.md` | 利用者・開発者 | バージョンごとの変更 (`release.ps1` が `Unreleased` 節を読むため移動しない) |
+| `docs/dev/` | 開発者 | 環境構築・テスト・アーキテクチャ・リリース・開発規約 (CHANGELOG の書き方を含む) |
+| `CHANGELOG.md` | 利用者 | バージョンごとの変更。書き方の規約は書かない (`release.ps1` が `Unreleased` 節を読むため移動しない) |
 | `CLAUDE.md` | Claude Code | コマンド・構成の要約・間違えやすい点・規約への参照 |
 
 - 操作・表示が変わる変更では、該当する `docs/user/` のページも同じ変更で更新する
