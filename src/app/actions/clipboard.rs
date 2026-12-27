@@ -63,7 +63,9 @@ impl App {
     ///
     /// # Arguments
     pub(in crate::app) fn paste_from_clipboard(&mut self) {
-        let request_id = self.io.load_request_id;
+        // 連続して貼り付けた場合は、後の要求の結果だけを使う
+        self.io.paste_request_id = self.io.paste_request_id.wrapping_add(1);
+        let request_id = self.io.paste_request_id;
         self.status = "クリップボードから貼り付け中…".into();
         self.submit_clipboard_job(ClipboardJob::Paste {
             request_id,
@@ -77,11 +79,13 @@ impl App {
 // ======================================================================
 #[cfg(test)]
 mod tests {
+    use image::DynamicImage;
+
     use crate::app::actions::test_helpers::{
         poll_io_until, poll_trim_until_idle, trimmed_image_state,
     };
     use crate::app::clipboard_worker::{ClipboardJob, ClipboardWorkerHandle};
-    use crate::app::state::App;
+    use crate::app::state::{App, IoMsg};
     use crate::app::waker::Waker;
 
     /// 再計算中に要求したコピーは、完了後の結果で行うこと
@@ -112,6 +116,37 @@ mod tests {
         assert!(poll_trim_until_idle(&mut app));
         assert!(matches!(jobs.try_recv(), Ok(ClipboardJob::Copy { .. })));
         assert!(jobs.try_recv().is_err());
+    }
+
+    /// 続けて貼り付けた場合、後の貼り付けの結果を使うこと
+    #[test]
+    fn later_paste_wins() {
+        let mut app = App::default();
+        // 実クリップボードを読まないよう、送られたジョブを受け取る
+        let (handle, jobs) = ClipboardWorkerHandle::capturing();
+        app.clipboard = Some(handle);
+
+        app.paste_from_clipboard();
+        app.paste_from_clipboard();
+        let ids: Vec<u64> = jobs
+            .try_iter()
+            .filter_map(|job| match job {
+                ClipboardJob::Paste { request_id, .. } => Some(request_id),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(ids.len(), 2);
+
+        // 先の結果は捨て、後の結果を元画像にする
+        for (request_id, size) in ids.into_iter().zip([2, 3]) {
+            let result = Ok(DynamicImage::new_rgba8(size, size));
+            app.io
+                .tx
+                .send(IoMsg::Pasted { request_id, result })
+                .unwrap();
+        }
+        app.poll_io();
+        assert_eq!(app.image.original.as_ref().map(|i| i.width()), Some(3));
     }
 
     /// クリップボードのワーカーが終了していた場合、起動し直して再送すること

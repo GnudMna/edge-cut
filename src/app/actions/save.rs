@@ -2,13 +2,16 @@
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, mpsc};
 use std::thread;
+
+use image::DynamicImage;
 
 use crate::app::state::{App, AutoSaveKey, DialogResult, IoMsg, SaveKind, SaveRequest};
 use crate::consts::is_supported_image_extension;
 use crate::image_output::{self, OutputFormat, SaveOptions};
 use crate::panic_message::catch_panic;
-use crate::trim::apply_trim_with_icc;
+use crate::trim::{TrimInfo, apply_trim_with_icc, detect_trim_with_options};
 
 // ======================================================================
 // 保存
@@ -94,7 +97,7 @@ impl App {
             );
             image_output::save_image_with(&img, icc_profile, request.dpi, &path, options)
                 .map_err(|e| e.to_string())?;
-            Ok(path)
+            Ok(Some(path))
         });
     }
 
@@ -124,33 +127,95 @@ impl App {
         let Some((original, info)) = self.current_trim_target() else {
             return;
         };
-        let dir = self.prefs.auto_save_dir.clone();
-        let format = self.prefs.output_format;
-        let key = AutoSaveKey {
-            load_request_id: self.image.load_request_id,
-            info,
-            format,
-            jpeg_quality: self.prefs.jpeg_quality,
-            webp_quality: self.prefs.webp_quality,
-            gif_speed: self.prefs.gif_speed,
-            png_compression: self.prefs.png_compression,
-            overwrite: self.prefs.overwrite_output,
-            dir: dir.clone(),
-        };
+        let key = self.auto_save_key(info);
         // 自動保存の OFF→ON などで同じ結果を連番ファイルとして増やさない
         if self.io.last_auto_save.as_ref() == Some(&key) {
             return;
         }
         // 実行中の重複保存を防ぐため開始時に記録し、失敗時は結果の受信側で消す
         self.io.last_auto_save = Some(key.clone());
+        let write = self.auto_save_writer(original);
+        self.spawn_save(SaveKind::Auto(Some(key)), move || write(info).map(Some));
+    }
+
+    /// 別の画像へ差し替える前に、再計算の完了を待っていた自動保存を引き継ぐ
+    ///
+    /// プレビューの再計算結果は差し替えで破棄されるため、保存スレッドで検出し直して保存する。
+    /// 元画像と設定は呼び出し時点のものを使う
+    pub(super) fn auto_save_replaced_image(&mut self) {
+        if !self.prefs.auto_save || self.update.is_applying() {
+            return;
+        }
+        let Some(original) = self.image.original.clone() else {
+            return;
+        };
+        let options = self.prefs.trim_options();
+        // 矩形以外が直前の自動保存と同じなら、検出した矩形も同じ場合は保存しない
+        let saved_info = self
+            .io
+            .last_auto_save
+            .as_ref()
+            .filter(|last| **last == self.auto_save_key(last.info))
+            .map(|last| last.info);
+        let name = self.image.source_name.clone().unwrap_or_default();
+        let write = self.auto_save_writer(Arc::clone(&original));
+        self.spawn_save(SaveKind::Auto(None), move || {
+            let info = detect_trim_with_options(&original, &options).info;
+            if saved_info == Some(info) {
+                return Ok(None);
+            }
+            write(info)
+                .map(Some)
+                .map_err(|msg| format!("前の画像 ({}) の{msg}", name.display()))
+        });
+    }
+
+    /// 表示中の画像と現在の出力設定から、自動保存の内容を識別するキーを作る
+    ///
+    /// # Arguments
+    /// * `info` - 保存するトリミング矩形
+    ///
+    /// # Returns
+    /// * `AutoSaveKey` - 自動保存の内容を識別するキー
+    fn auto_save_key(&self, info: TrimInfo) -> AutoSaveKey {
+        AutoSaveKey {
+            load_request_id: self.image.load_request_id,
+            info,
+            format: self.prefs.output_format,
+            jpeg_quality: self.prefs.jpeg_quality,
+            webp_quality: self.prefs.webp_quality,
+            gif_speed: self.prefs.gif_speed,
+            png_compression: self.prefs.png_compression,
+            overwrite: self.prefs.overwrite_output,
+            dir: self.prefs.auto_save_dir.clone(),
+        }
+    }
+
+    /// 表示中の画像を自動保存先フォルダへ書き込む処理を作る
+    ///
+    /// 画像の情報と設定は呼び出し時点のものを持たせ、書き込みは保存スレッドで行う
+    ///
+    /// # Arguments
+    /// * `original` - 切り出し元の画像
+    ///
+    /// # Returns
+    /// * `impl FnOnce(TrimInfo) -> Result<PathBuf, String>` - 矩形を受け取り、保存先パスか失敗時のステータスメッセージを返す処理
+    fn auto_save_writer(
+        &self,
+        original: Arc<DynamicImage>,
+    ) -> impl FnOnce(TrimInfo) -> Result<PathBuf, String> + Send + 'static {
+        let dir = self.prefs.auto_save_dir.clone();
         let icc_profile = self.image.icc_profile.clone();
         let dpi = self.image.dpi;
         let source = self.image.source_name.clone().unwrap_or_default();
         let stem = image_output::trimmed_file_stem(&source);
         // 形式は読み込み時に判定済みのものを使い、保存時にファイルを開き直さない
-        let ext = format.resolve_extension(&source, self.image.source_format);
+        let ext = self
+            .prefs
+            .output_format
+            .resolve_extension(&source, self.image.source_format);
         let options = self.save_options();
-        self.spawn_save(SaveKind::Auto(key), move || {
+        move |info| {
             fs::create_dir_all(&dir).map_err(|e| format!("自動保存フォルダの作成に失敗: {e}"))?;
             let (img, icc_profile) = apply_trim_with_icc(&original, &info, icc_profile.as_deref());
             let (path, _) = image_output::save_image_unique_with(
@@ -164,7 +229,7 @@ impl App {
             )
             .map_err(|e| format!("自動保存エラー: {}", e.cause_message()))?;
             Ok(path)
-        });
+        }
     }
 
     /// 自動保存先フォルダを選ぶダイアログを開く
@@ -194,17 +259,31 @@ impl App {
     /// 保存処理をワーカースレッドで実行し、完了を `IoMsg::Saved` で通知する
     ///
     /// 保存処理が panic した場合も失敗として通知する
+    /// 自動保存は先に開始した自動保存の完了を待ってから実行し、
+    /// 同じ出力先へ古い内容が後から書き込まれないようにする
     ///
     /// # Arguments
     /// * `kind` - 保存処理の種別
-    /// * `job` - 保存先パス、または失敗時のステータスメッセージを返す保存処理
+    /// * `job` - 保存先パス (保存を省いた場合は `None`)、または失敗時のステータスメッセージを返す保存処理
     fn spawn_save<F>(&mut self, kind: SaveKind, job: F)
     where
-        F: FnOnce() -> Result<PathBuf, String> + Send + 'static,
+        F: FnOnce() -> Result<Option<PathBuf>, String> + Send + 'static,
     {
         let tx = self.io.tx.clone();
         let waker = self.waker.clone();
+        let turn = matches!(kind, SaveKind::Auto(_)).then(|| {
+            let (done_tx, done_rx) = mpsc::channel::<()>();
+            (self.io.auto_save_done.replace(done_rx), done_tx)
+        });
         let handle = thread::spawn(move || {
+            // 完了通知まで送信側を保持し、結果の受信順も開始順にする
+            let _done = turn.map(|(previous, done)| {
+                if let Some(previous) = previous {
+                    // 値は送られず、送信側の破棄でエラーが返るまで待つ
+                    let _ = previous.recv();
+                }
+                done
+            });
             let result = catch_panic(job)
                 .unwrap_or_else(|msg| Err(format!("保存中にエラーが発生しました: {msg}")));
             let _ = tx.send(IoMsg::Saved { kind, result });
@@ -308,6 +387,8 @@ mod tests {
     use std::fs;
     use std::path::{Path, PathBuf};
     use std::sync::{Arc, Mutex, mpsc};
+    use std::thread;
+    use std::time::Duration;
 
     use image::{DynamicImage, RgbImage};
 
@@ -759,6 +840,111 @@ mod tests {
         assert_eq!(app.trim_worker.pending_output, PendingOutput::default());
         assert!(poll_trim_until_idle(&mut app));
         assert_ne!(app.status, "ファイルダイアログを表示中です");
+    }
+
+    /// 再計算中に別の画像を読み込んでも、前の画像を自動保存すること
+    #[test]
+    fn auto_save_keeps_replaced_image_during_trim() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App {
+            prefs: Settings {
+                auto_save: true,
+                auto_save_dir: tmp.path().to_path_buf(),
+                ..Settings::default()
+            },
+            ..App::default()
+        };
+        for name in ["a.png", "b.png"] {
+            app.set_original_image(make_test_image(), None, None, name.into(), name.into());
+        }
+
+        // 両方の画像が保存される
+        assert!(poll_trim_until_idle(&mut app));
+        assert!(poll_io_until(&mut app, |a| !a.io.is_saving()));
+        assert!(tmp.path().join("a_trimmed.png").exists());
+        assert!(tmp.path().join("b_trimmed.png").exists());
+    }
+
+    /// 自動保存は、先に開始した自動保存の完了後に書き込むこと
+    #[test]
+    fn auto_saves_run_in_start_order() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("out.txt");
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let mut app = App::default();
+
+        // 先の保存は合図があるまで書き込まない
+        let first = path.clone();
+        app.spawn_save(SaveKind::Auto(None), move || {
+            release_rx.recv().unwrap();
+            fs::write(&first, "first").unwrap();
+            Ok(None)
+        });
+        let second = path.clone();
+        app.spawn_save(SaveKind::Auto(None), move || {
+            fs::write(&second, "second").unwrap();
+            Ok(None)
+        });
+
+        // 後の保存が追い越せる時間を置いてから、先の保存を進める
+        thread::sleep(Duration::from_millis(100));
+        assert!(!path.exists());
+        release_tx.send(()).unwrap();
+
+        assert!(poll_io_until(&mut app, |a| !a.io.is_saving()));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "second");
+    }
+
+    /// 上書き設定で同じ出力名の画像に差し替えた場合、後の画像が残ること
+    #[test]
+    fn replaced_image_does_not_overwrite_newer_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App {
+            prefs: Settings {
+                auto_save: true,
+                auto_save_dir: tmp.path().to_path_buf(),
+                overwrite_output: true,
+                ..Settings::default()
+            },
+            ..App::default()
+        };
+        // 先の画像を大きくして、保存に時間がかかるようにする
+        for size in [1024, 4] {
+            app.set_original_image(
+                DynamicImage::new_rgba8(size, size),
+                None,
+                None,
+                "読み込み完了".into(),
+                "clipboard".into(),
+            );
+        }
+
+        assert!(poll_trim_until_idle(&mut app));
+        assert!(poll_io_until(&mut app, |a| !a.io.is_saving()));
+        let saved = image::open(tmp.path().join("clipboard_trimmed.png")).unwrap();
+        assert_eq!(saved.width(), 4);
+    }
+
+    /// 差し替え前の画像が保存済みの結果と同じ場合は、連番ファイルを増やさないこと
+    #[test]
+    fn auto_save_skips_replaced_image_with_saved_result() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut app = App {
+            prefs: Settings {
+                auto_save: true,
+                auto_save_dir: tmp.path().to_path_buf(),
+                ..Settings::default()
+            },
+            ..App::default()
+        };
+        app.set_original_image(make_test_image(), None, None, "a".into(), "a.png".into());
+        assert!(poll_trim_until_idle(&mut app));
+        assert!(poll_io_until(&mut app, |a| !a.io.is_saving()));
+
+        app.auto_save_replaced_image();
+
+        assert!(poll_io_until(&mut app, |a| !a.io.is_saving()));
+        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 1);
     }
 
     /// 同じ結果で自動保存を繰り返し要求しても、連番ファイルを増やさないこと

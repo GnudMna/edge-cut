@@ -40,7 +40,7 @@ pub(super) enum ClipboardJob {
     /// 画像がなくファイル (エクスプローラーでコピーしたもの) があれば、
     /// そのパスを `IoMsg::PastedFiles` で通知する
     Paste {
-        /// 読み込み要求 ID。古い結果を無視するために使用する
+        /// 貼り付け要求 ID。古い結果を無視するために使用する
         request_id: u64,
         waker: Waker,
     },

@@ -180,6 +180,48 @@ fn shutdown_shares_one_deadline_across_stuck_threads() {
     drop(tx);
 }
 
+/// 順に進む保存は、合計が最初の期限を超えても完了を待つこと
+#[test]
+fn shutdown_extends_deadline_while_saves_progress() {
+    let (tx, rx) = std::sync::mpsc::channel::<()>();
+    let mut app = App::default();
+    // 2 件目は 1 件目の完了後に始まり、合計は最初の期限を超える
+    app.io.save_handles.push(std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        drop(tx);
+    }));
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    app.io.save_handles.push(std::thread::spawn(move || {
+        let _ = rx.recv();
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = done_tx.send(());
+    }));
+
+    app.io.shutdown(Instant::now() + Duration::from_millis(200));
+    assert!(done_rx.try_recv().is_ok());
+}
+
+/// 終了処理の前に完了した保存があれば、期限切れでも後ろの保存の完了を待つこと
+///
+/// 一括トリミングの終了を待つ間に、先の保存が完了して期限が過ぎた状況にあたる
+#[test]
+fn shutdown_extends_deadline_after_already_finished_save() {
+    let mut app = App::default();
+    let finished = std::thread::spawn(|| {});
+    while !finished.is_finished() {
+        std::thread::yield_now();
+    }
+    app.io.save_handles.push(finished);
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    app.io.save_handles.push(std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(150));
+        let _ = done_tx.send(());
+    }));
+
+    app.io.shutdown(Instant::now());
+    assert!(done_rx.try_recv().is_ok());
+}
+
 /// 保存の失敗は最初だけステータスに表示し、成功で解除すること
 #[test]
 fn settings_save_result_updates_status_once() {

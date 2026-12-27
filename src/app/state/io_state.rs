@@ -18,7 +18,9 @@ pub(in crate::app) enum SaveKind {
     /// ファイルダイアログからの手動保存
     Manual,
     /// 保存先フォルダへの自動保存 (保存を始めた内容のキーを持つ)
-    Auto(AutoSaveKey),
+    ///
+    /// 差し替え前の画像の保存は、記録して保存し直すことがないため `None`
+    Auto(Option<AutoSaveKey>),
 }
 
 /// 画像ファイル I/O ワーカーからの通知
@@ -38,8 +40,8 @@ pub(in crate::app) enum IoMsg {
     Saved {
         /// 保存処理の種別
         kind: SaveKind,
-        /// 保存先パス、または失敗時のステータスメッセージ
-        result: Result<PathBuf, String>,
+        /// 保存先パス (保存済みの内容で省いた場合は `None`)、または失敗時のステータスメッセージ
+        result: Result<Option<PathBuf>, String>,
     },
     /// クリップボードへのコピーの完了
     Copied {
@@ -48,14 +50,14 @@ pub(in crate::app) enum IoMsg {
     },
     /// クリップボードからの貼り付けの完了
     Pasted {
-        /// 読み込み要求 ID。古い結果を無視するために使用する
+        /// 貼り付け要求 ID。古い結果を無視するために使用する
         request_id: u64,
         /// 取得した画像、または失敗時のステータスメッセージ
         result: Result<DynamicImage, String>,
     },
     /// クリップボードからファイルのパスを取得した
     PastedFiles {
-        /// 読み込み要求 ID。古い結果を無視するために使用する
+        /// 貼り付け要求 ID。古い結果を無視するために使用する
         request_id: u64,
         /// コピーされていたファイル・フォルダのパス
         paths: Vec<PathBuf>,
@@ -135,6 +137,10 @@ pub(in crate::app) struct IoState {
     pub rx: mpsc::Receiver<IoMsg>,
     /// 読み込み要求 ID。新しい読み込み・貼り付け・クリアで更新する
     pub load_request_id: u64,
+    /// 貼り付け要求 ID。新しい貼り付け・読み込み・クリアで更新する
+    ///
+    /// 貼り付けの失敗では読み込み中の画像を残すため、`load_request_id` と分ける
+    pub paste_request_id: u64,
     /// ファイルを読み込み中か (最新の読み込み要求の結果を待っている間)
     pub loading: bool,
     /// 完了通知をまだ受信していない保存の件数
@@ -147,6 +153,10 @@ pub(in crate::app) struct IoState {
     pub load_note: Option<String>,
     /// 直近に自動保存を開始した内容。同じ結果を連番ファイルとして重複保存しないために使う
     pub last_auto_save: Option<AutoSaveKey>,
+    /// 最後に開始した自動保存の完了通知。送信側が破棄されると完了
+    ///
+    /// 次の自動保存はこれを待ってから書き込み、開始順を保つ
+    pub auto_save_done: Option<mpsc::Receiver<()>>,
     /// 自動保存の追記前のステータスと追記後のステータス
     ///
     /// 表示中のステータスが追記後のままなら追記前に戻してから追記し、追記が重ならないようにする
@@ -195,12 +205,14 @@ impl Default for IoState {
             tx,
             rx,
             load_request_id: 0,
+            paste_request_id: 0,
             loading: false,
             drop_request_id: 0,
             pending_saves: 0,
             save_handles: Vec::new(),
             load_note: None,
             last_auto_save: None,
+            auto_save_done: None,
             auto_save_status: None,
             dialog_open: false,
             save_dialog_open: false,
@@ -216,6 +228,7 @@ impl IoState {
     pub(in crate::app) fn abort_load(&mut self) {
         self.load_request_id = self.load_request_id.wrapping_add(1);
         self.drop_request_id = self.drop_request_id.wrapping_add(1);
+        self.paste_request_id = self.paste_request_id.wrapping_add(1);
         self.load_note = None;
         self.loading = false;
     }
@@ -229,13 +242,19 @@ impl IoState {
 }
 
 impl IoState {
-    /// 実行中の保存スレッドすべての完了を、共通の期限まで待つ
+    /// 実行中の保存スレッドすべての完了を、期限まで待つ
+    ///
+    /// 自動保存は 1 件ずつ順に書き込むため、保存の完了を確認するたびに期限を延ばし、
+    /// 後ろの保存にも 1 件分の時間を残す。進まない保存がある場合は延ばさない。
+    /// 一括トリミングの終了を待つ間に完了した保存も延長の対象にする
     ///
     /// # Arguments
-    /// * `deadline` - 待つのをやめる時刻
-    pub(in crate::app) fn shutdown(&mut self, deadline: Instant) {
+    /// * `deadline` - 最初の保存を待つのをやめる時刻
+    pub(in crate::app) fn shutdown(&mut self, mut deadline: Instant) {
         for handle in self.save_handles.drain(..) {
-            super::join_with_timeout(handle, deadline);
+            if super::join_with_timeout(handle, deadline) {
+                deadline = deadline.max(Instant::now() + super::SHUTDOWN_JOIN_TIMEOUT);
+            }
         }
     }
 }
