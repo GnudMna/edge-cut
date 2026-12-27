@@ -237,6 +237,27 @@ fn save_image_converts_16bit_for_jpeg() {
     assert!(path.is_file());
 }
 
+/// `.jfif` には JPEG として保存し、元の形式の維持でも拡張子を引き継ぐこと
+#[test]
+fn save_image_writes_jpeg_to_jfif() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let img = half_transparent_image();
+    let source = dir.join("photo.jfif");
+    save_image(&img, None, None, &source).expect("JFIF 保存");
+
+    // 中身は JPEG
+    let bytes = fs::read(&source).expect("read");
+    assert_eq!(
+        image::guess_format(&bytes).expect("推定"),
+        ImageFormat::Jpeg
+    );
+    // 元の形式で出力すると拡張子は `.jfif` のまま
+    let (saved, _) = save_trimmed_output(&img, None, None, &source, dir, OutputFormat::Original)
+        .expect("元の形式で保存");
+    assert_eq!(saved, dir.join("photo_trimmed.jfif"));
+}
+
 /// 全出力形式で各カラータイプの画像を保存・再読み込みできること
 #[test]
 fn save_image_supports_all_formats_and_color_types() {

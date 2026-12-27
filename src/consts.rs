@@ -105,8 +105,9 @@ pub const PREVIEW_MAX_DIMENSION: u32 = 4096;
 // 画像フォーマット
 // ======================================================================
 /// 対応する画像ファイル拡張子 (小文字、ドットなし)
-pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] =
-    &["png", "jpg", "jpeg", "bmp", "gif", "tiff", "tif", "webp"];
+pub const SUPPORTED_IMAGE_EXTENSIONS: &[&str] = &[
+    "png", "jpg", "jpeg", "jfif", "bmp", "gif", "tiff", "tif", "webp",
+];
 
 /// 拡張子が未対応・欠落時の出力フォールバック
 pub const DEFAULT_IMAGE_EXTENSION: &str = "png";
@@ -297,6 +298,7 @@ mod tests {
         assert_ne!(SUPPORTED_IMAGE_EXTENSIONS, &[] as &[&str]);
         assert!(is_supported_image_extension("png"));
         assert!(is_supported_image_extension("jpeg"));
+        assert!(is_supported_image_extension("jfif"));
         assert!(is_supported_image_extension("tiff"));
         assert!(is_supported_image_extension("tif"));
         assert!(!is_supported_image_extension("pdf"));

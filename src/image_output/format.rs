@@ -82,7 +82,7 @@ impl OutputFormat {
         match self {
             Self::Original => &[],
             Self::Png => &["png"],
-            Self::Jpeg => &["jpg", "jpeg"],
+            Self::Jpeg => &["jpg", "jpeg", "jfif"],
             Self::Webp => &["webp"],
             Self::Bmp => &["bmp"],
             Self::Tiff => &["tiff", "tif"],
@@ -263,6 +263,11 @@ mod tests {
         assert_eq!(
             original.resolve_extension(jpg, Some(OutputFormat::Jpeg)),
             "jpg"
+        );
+        // `.jfif` も JPEG と一致する拡張子として維持する
+        assert_eq!(
+            original.resolve_extension(Path::new("a.JFIF"), Some(OutputFormat::Jpeg)),
+            "jfif"
         );
         // 判定できない場合は拡張子、拡張子もなければ既定
         assert_eq!(original.resolve_extension(jpg, None), "jpg");

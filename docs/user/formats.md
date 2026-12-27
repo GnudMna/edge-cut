@@ -7,7 +7,7 @@
 | 形式 | 拡張子 |
 | :--- | :--- |
 | PNG | `.png` |
-| JPEG | `.jpg` / `.jpeg` |
+| JPEG | `.jpg` / `.jpeg` / `.jfif` |
 | BMP | `.bmp` |
 | GIF | `.gif` |
 | TIFF | `.tiff` / `.tif` |
