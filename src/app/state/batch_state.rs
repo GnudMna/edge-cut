@@ -78,11 +78,15 @@ impl BatchState {
     ///
     /// # Arguments
     /// * `deadline` - 待つのをやめる時刻
-    pub(in crate::app) fn shutdown(&mut self, deadline: Instant) {
-        if let Some(handle) = self.handle.take() {
-            self.cancel.store(true, Ordering::Relaxed);
-            super::join_with_timeout(handle, deadline);
-        }
+    ///
+    /// # Returns
+    /// * `bool` - 期限内に完了したか (実行していない場合も `true`)
+    pub(in crate::app) fn shutdown(&mut self, deadline: Instant) -> bool {
+        let Some(handle) = self.handle.take() else {
+            return true;
+        };
+        self.cancel.store(true, Ordering::Relaxed);
+        super::join_with_timeout(handle, deadline)
     }
 }
 

@@ -24,7 +24,7 @@ use super::ipc::{
 use super::protocol::{self, PreviewSlot};
 use super::settings_store::{LoadedSettings, SettingsSaver, SettingsStore};
 use super::single_instance;
-use super::state::{App, CloseConfirm, Settings, ThemeMode, WindowGeometry};
+use super::state::{App, CloseConfirm, Settings, ThemeMode, WindowGeometry, shutdown_deadline};
 use super::waker::Waker;
 use crate::consts::{
     APP_NAME, DEFAULT_WINDOW_HEIGHT, DEFAULT_WINDOW_WIDTH, MIN_WINDOW_HEIGHT, MIN_WINDOW_WIDTH,
@@ -127,9 +127,9 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     event_loop.run_return(|event, _, control_flow| state.handle(event, control_flow));
 
-    // 先に WebView とウィンドウを破棄し、画面から消えた状態で保存スレッドの完了を待つ
+    // 先に WebView とウィンドウを破棄し、画面から消えた状態で保存とコピーの完了を待つ
     let LoopState {
-        app,
+        mut app,
         window,
         webview,
         saver,
@@ -140,8 +140,20 @@ pub(super) fn run() -> Result<(), Box<dyn std::error::Error>> {
     // 2 つ目の起動が起動中の本体とみなして何も表示せずに終了しないよう、タイトルを外して検索の対象から外す
     window.set_title("");
     drop(window);
+    let deadline = shutdown_deadline(&app.batch.shutdown_deadline);
+    let mut report = app.finish_pending_work(deadline);
     drop(app);
-    drop(saver);
+    if let Some(Err(error)) = saver.map(SettingsSaver::finish) {
+        report.add_failure(error);
+    }
+    // ウィンドウは閉じた後のため、失敗はメッセージボックスで知らせる
+    if let Some(message) = report.message() {
+        rfd::MessageDialog::new()
+            .set_title(APP_NAME)
+            .set_level(rfd::MessageLevel::Error)
+            .set_description(message)
+            .show();
+    }
     Ok(())
 }
 

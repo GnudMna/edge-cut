@@ -41,7 +41,7 @@ pub(super) use self::update_state::{UpdateState, UpdateUiPhase, UpdateWorkerMsg}
 const SHUTDOWN_JOIN_TIMEOUT: Duration = Duration::from_secs(60);
 
 /// 終了時のポーリング間隔
-const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
+pub(super) const SHUTDOWN_POLL_INTERVAL: Duration = Duration::from_millis(20);
 
 /// スレッドの完了を期限付きで待つ
 ///

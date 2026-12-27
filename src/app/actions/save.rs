@@ -96,7 +96,7 @@ impl App {
                 request.icc_profile.as_deref(),
             );
             image_output::save_image_with(&img, icc_profile, request.dpi, &path, options)
-                .map_err(|e| e.to_string())?;
+                .map_err(|e| format!("{e} (保存先: {})", path.display()))?;
             Ok(Some(path))
         });
     }

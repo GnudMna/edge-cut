@@ -4,6 +4,7 @@
 //! ダウンロードからインストールまでは更新プログラムが進め、終了を依頼されたら保存の完了を待って終了する。
 //! 依頼が取り下げられた場合は終了せず、通常の状態へ戻る
 
+use std::mem;
 use std::sync::mpsc::{self, TryRecvError};
 use std::thread;
 
@@ -170,9 +171,7 @@ impl App {
         if !self.update.is_applying() {
             return;
         }
-        let message = "時間内に終了できなかったため、更新を中止しました".to_string();
-        self.status.clone_from(&message);
-        self.update.phase = UpdateUiPhase::Error { message };
+        self.abandon_exit("時間内に終了できなかったため、更新を中止しました");
     }
 
     /// 更新プログラムが閉じたときに、更新前の状態へ戻す
@@ -184,12 +183,29 @@ impl App {
                 UpdateUiPhase::Available(update)
             }
             UpdateUiPhase::Exiting => {
-                let message = "更新プログラムが終了したため、更新を中止しました".to_string();
-                self.status.clone_from(&message);
-                UpdateUiPhase::Error { message }
+                self.abandon_exit("更新プログラムが終了したため、更新を中止しました");
+                return;
             }
             other => other,
         };
+    }
+
+    /// 終了を取りやめ、理由と終了待ち中の失敗を表示する
+    ///
+    /// 終了待ち中の失敗は、待機のステータスに上書きされて一度も表示されていない場合があるため、
+    /// 理由に添える。記録はここで取り出し、後の終了では知らせない
+    ///
+    /// # Arguments
+    /// * `reason` - 終了を取りやめる理由
+    fn abandon_exit(&mut self, reason: &str) {
+        let failures = mem::take(&mut self.io.exit_failures);
+        let message = if failures.is_empty() {
+            reason.to_string()
+        } else {
+            format!("{reason} (終了待ち中の失敗: {})", failures.join(" / "))
+        };
+        self.status.clone_from(&message);
+        self.update.phase = UpdateUiPhase::Error { message };
     }
 
     /// 更新確認の結果を取り込む
@@ -466,6 +482,25 @@ mod tests {
         app.batch.running = false;
         app.poll_update();
         assert!(!app.close_requested);
+    }
+
+    /// 更新を中止して終了を取りやめたら、終了待ち中の失敗を表示して記録を残さないこと
+    #[test]
+    fn canceled_exit_shows_and_discards_recorded_failures() {
+        for cancel in [App::on_exit_canceled, App::on_updater_closed] {
+            let mut app = App::default();
+            app.update.phase = UpdateUiPhase::Exiting;
+            app.io.exit_failures = vec!["保存エラー: a".into(), "保存エラー: b".into()];
+
+            cancel(&mut app);
+
+            assert!(
+                app.status.contains("保存エラー: a / 保存エラー: b"),
+                "{}",
+                app.status
+            );
+            assert_eq!(app.io.exit_failures, Vec::<String>::new());
+        }
     }
 
     /// 更新確認で得られる更新情報を模す

@@ -147,6 +147,8 @@ pub(in crate::app) struct IoState {
     pub pending_saves: usize,
     /// 終了していない可能性のある保存スレッド (終了時に完了を待つ)
     pub save_handles: Vec<JoinHandle<()>>,
+    /// 画面で確認できないまま終了する失敗 (終了時にまとめて知らせる)
+    pub exit_failures: Vec<String>,
     /// ドロップ要求 ID。新しいドロップ・読み込み・貼り付け・クリアで更新し、古い展開結果を無視する
     pub drop_request_id: u64,
     /// 読み込み完了時のステータスに追記する補足 (ドロップ時の除外件数など)
@@ -210,6 +212,7 @@ impl Default for IoState {
             drop_request_id: 0,
             pending_saves: 0,
             save_handles: Vec::new(),
+            exit_failures: Vec::new(),
             load_note: None,
             last_auto_save: None,
             auto_save_done: None,
@@ -250,12 +253,19 @@ impl IoState {
     ///
     /// # Arguments
     /// * `deadline` - 最初の保存を待つのをやめる時刻
-    pub(in crate::app) fn shutdown(&mut self, mut deadline: Instant) {
+    ///
+    /// # Returns
+    /// * `usize` - 期限内に完了せず、待つのをやめた保存の件数
+    pub(in crate::app) fn shutdown(&mut self, mut deadline: Instant) -> usize {
+        let mut unfinished = 0;
         for handle in self.save_handles.drain(..) {
             if super::join_with_timeout(handle, deadline) {
                 deadline = deadline.max(Instant::now() + super::SHUTDOWN_JOIN_TIMEOUT);
+            } else {
+                unfinished += 1;
             }
         }
+        unfinished
     }
 }
 

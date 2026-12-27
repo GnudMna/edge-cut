@@ -259,6 +259,20 @@ impl SettingsSaver {
 }
 
 impl SettingsSaver {
+    /// 依頼済みの保存の完了を共有された期限まで待ち、最後の保存の結果を返す
+    ///
+    /// # Returns
+    /// * `Result<(), String>` - 失敗した場合と期限内に終わらなかった場合は、利用者へ知らせる文
+    pub(super) fn finish(mut self) -> Result<(), String> {
+        drop(self.tx.take());
+        if let Some(thread) = self.thread.take()
+            && !join_with_timeout(thread, shutdown_deadline(&self.deadline))
+        {
+            return Err("設定の保存が時間内に終わりませんでした".into());
+        }
+        self.poll().unwrap_or(Ok(()))
+    }
+
     /// 完了した保存のうち最新の結果を取り出す
     ///
     /// # Returns
@@ -462,6 +476,25 @@ mod tests {
         // 原因が無くなれば成功を返す
         fs::remove_file(&dir).unwrap();
         assert!(save_and_wait().is_ok());
+    }
+
+    /// 終了時に最後の保存の失敗を返すこと
+    #[test]
+    fn saver_finish_returns_last_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        // 保存先のフォルダと同名のファイルを置いて保存を失敗させる
+        let dir = tmp.path().join("EdgeCut");
+        fs::write(&dir, "").unwrap();
+        let saver = SettingsSaver::spawn(
+            SettingsStore::in_dir(&dir),
+            SharedDeadline::default(),
+            Waker::noop(),
+        );
+        saver.save(Settings::default());
+
+        let message = saver.finish().unwrap_err();
+
+        assert!(message.contains(SETTINGS_FILE_NAME), "{message}");
     }
 
     /// 保存データが無い場合は通知なしで既定の設定になること
